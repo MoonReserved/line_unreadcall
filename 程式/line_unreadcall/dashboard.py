@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import legacy_layout, machine
+from . import __version__, legacy_layout, machine
 from . import review_api as review
 from .alerts import linphone_diagnostics, reminder_config
 from .alerts.keychain import Keychain, VaultError
@@ -78,7 +78,7 @@ def startup_diagnostics(settings_path, linphone_db):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'line_unreadcall/2'
+    server_version = f'line_unreadcall/{__version__}'
     timeout = 10
 
     def log_message(self, *args):
@@ -225,6 +225,7 @@ def main():
     archive_file = ROOT / ARCHIVE_FILE
     settings_file = ROOT / SETTINGS_FILE
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--version', action='version', version=Handler.server_version)
     cli.add_argument('--db', type=Path)
     cli.add_argument('--output', type=Path, default=archive_file)
     cli.add_argument('--port', type=int, default=8765)

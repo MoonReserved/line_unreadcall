@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "line_unreadcall 唯讀通知 API",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "使用同一台電腦的 Bearer 金鑰讀取通知、來源與既有審核結果。",
     "license": {
       "name": "GNU Affero General Public License v3.0 or later",

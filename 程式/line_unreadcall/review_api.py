@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 from .notifications.capture_notifications import prepare_archive
+from .notifications.line_watch import MAC_LINE_ID, complete_mac_line_names
 from .notifications.source_sqlite import open_readonly
 
 DECISIONS = ('call', 'skip', 'manual')
@@ -107,7 +108,12 @@ def inbox(db, params):
     where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
     rows = db.execute(SELECT_INBOX + where + ' ORDER BY n.time DESC, n.event_key LIMIT ? OFFSET ?',
                       [*args, limit + 1, offset]).fetchall()
-    return {'notifications': [dict(r) for r in rows[:limit]], 'has_more': len(rows) > limit}
+    notifications = [dict(row) for row in rows[:limit]]
+    # Enrich previously captured titles at read time without resetting review_queue.
+    for event in notifications:
+        if event['source'] == 'mac_notification_center' and event['app_id'] == MAC_LINE_ID:
+            complete_mac_line_names(event)
+    return {'notifications': notifications, 'has_more': len(rows) > limit}
 
 
 def summary(db):

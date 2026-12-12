@@ -12,8 +12,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from line_unreadcall import review_api as review
-from line_unreadcall.alerts import reminder_config
+from line_unreadcall import __version__, review_api as review
+from line_unreadcall.alerts import ai_review, reminder_config
 from line_unreadcall.alerts.reminders import Reminders
 from line_unreadcall.dashboard import Handler, local_key
 
@@ -63,6 +63,20 @@ class TestReview(unittest.TestCase):
         with review.connect(self.db) as db, self.assertRaises(review.APIError):
             review.finish(db, new)
 
+    def test_old_mac_title_is_parsed_for_display_without_changing_saved_review(self):
+        with review.connect(self.db) as db:
+            db.execute("UPDATE notifications SET title='甲 [測試組]' WHERE event_key='one'")
+        job = self.job()
+        with review.connect(self.db) as db:
+            review.finish(db, self.submission(job))
+        with review.connect(self.db, readonly=True) as db:
+            event, = review.inbox(db, {'search': '測試組'})['notifications']
+            self.assertEqual((event['sender'], event['conversation'], event['title']), ('甲', '測試組', '甲 [測試組]'))
+            self.assertEqual(event['state'], 'reviewed')
+            self.assertEqual(event['revision'], job['notification']['revision'])
+            row = db.execute("SELECT sender, conversation FROM notifications WHERE event_key='one'").fetchone()
+            self.assertEqual(tuple(row), (None, None))
+
     def request(self, path, method='GET', token='test-external', data=None, host='127.0.0.1:8765',
                 origin=None, reminders=None):
         left, right = socket.socketpair()
@@ -107,6 +121,13 @@ class TestReview(unittest.TestCase):
         self.assertEqual(self.request('/api/v1/local-key','POST',data={})[0], 403)
         self.assertEqual(self.request('/api/v1/local-key','POST',token='gui-test',data={})[0], 200)
         self.assertEqual(self.request('/api/v1/status')[0], 200)
+
+    def test_release_and_notification_layout_are_documented(self):
+        self.assertEqual(Handler.server_version, 'line_unreadcall/' + __version__)
+        self.assertEqual(json.loads(self.request('/openapi.json')[1])['info']['version'], __version__)
+        html = self.request('/')[1].decode()
+        self.assertIn('v' + __version__, html)
+        self.assertIn('macOS 26.5.2（25F84）', html)
 
     def test_status_shows_key_state_only_to_owner(self):
         phone = SimpleNamespace(status='ready', reply_status='waiting', close=lambda: None)
@@ -173,6 +194,8 @@ class TestReview(unittest.TestCase):
         result = json.loads(body)
         self.assertTrue(all(result['settings'][field] == value for field, value in data.items()))
         self.assertEqual(result['default_rule'], '本機共用提示詞')
+        self.assertEqual(result['default_system_prompt'], ai_review.SYSTEM_INSTRUCTIONS)
+        self.assertEqual(result['settings']['ai_system_prompt'], '')
         self.assertEqual(result['settings'], reminder_config.load(path))
         self.assertEqual(json.loads(preview), result['settings'])
         for invalid_words in ([], ['  '], [False], ['a\nb'], '緊急', ['x' * 101], ['x'] * 101,
@@ -230,6 +253,26 @@ class TestReview(unittest.TestCase):
         self.assertEqual(result['destination'], 'missing')
         self.assertEqual(result['database'], 'unavailable')
         self.assertIsNone(result['last_dial'])
+
+    def test_partial_setup_saves_sip_before_diagnostics_and_keeps_it_on_validation_error(self):
+        path = self.db.parent / 'settings.json'
+        phone = SimpleNamespace(status='starting', reply_status=None, db=self.db.parent / 'missing.db', close=lambda: None)
+        vault = SimpleNamespace(available=False, has_key=lambda: False)
+        reminders = Reminders(path, phone, vault)
+        self.addCleanup(reminders.close)
+        route = '/api/v1/reminders/settings'
+        data = {'format_version': 2, 'phone_sip': 'sip:mobile@example.org', 'ai_system_prompt': '測試系統提示詞'}
+        status, payload = self.request(route, 'POST', token='gui-test', data=data, reminders=reminders)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)['settings']['ai_system_prompt'], data['ai_system_prompt'])
+        status, payload = self.request('/api/v1/reminders/diagnostics', token='gui-test', reminders=reminders)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)['destination'], 'configured')
+        self.assertFalse(json.loads(payload)['has_rules'])
+        invalid = data | {'phone_sip': 'not-an-address'}
+        self.assertEqual(self.request(route, 'POST', token='gui-test', data=invalid, reminders=reminders)[0], 400)
+        self.assertEqual(reminder_config.load(path)['phone_sip'], data['phone_sip'])
+        self.assertFalse(reminders.settings['enabled'])
 
     def test_expired_leases_are_displayed_without_writes(self):
         with patch('line_unreadcall.review_api.time.time', return_value=100):

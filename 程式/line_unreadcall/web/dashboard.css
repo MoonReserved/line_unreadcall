@@ -470,7 +470,18 @@ code {
   overflow-wrap:anywhere;
 }
 
-#error {
+#saveHint {
+  color:#435e55;
+  font-size:14px;
+}
+
+#saveError {
+  position:sticky;
+  top:8px;
+  z-index:1;
+}
+
+#error,#saveError {
   background:#f9e7dd;
   padding:12px;
   border-radius:6px;
@@ -672,7 +683,7 @@ code {
   font-size:13px;
 }
 
-.rule details summary {
+.settings-form details summary {
   cursor:pointer;
   color:var(--green);
 }
@@ -794,6 +805,39 @@ code {
 
 .prompt-preview {
   white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+
+.prompt-source {
+  font-size:13px;
+  color:var(--green);
+}
+
+.system-prompt {
+  border-top:1px solid var(--line);
+  padding-top:6px;
+}
+
+.system-prompt .rule-heading {
+  margin-bottom:0;
+  flex-wrap:wrap;
+}
+
+.apiGrid article #systemWarning {
+  margin:0;
+  padding:9px 12px;
+  border-left:3px solid #bb671f;
+  background:#fff5e9;
+  color:#753d10;
+}
+
+#aiSystemPrompt[readonly] {
+  background:#eff3f2;
+  color:#41554f;
+}
+
+#aiFields .system-prompt .check {
+  display:flex;
 }
 
 .settings-actions {

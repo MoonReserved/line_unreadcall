@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 import os
+import plistlib
 import sqlite3
 import tempfile
 import unittest
@@ -17,6 +18,8 @@ from line_unreadcall.alerts import ai_review, keyword_logic, reminder_config
 from line_unreadcall.notifications.capture_notifications import prepare_archive, protect_inputs
 from line_unreadcall.alerts.linphone_adapter import ControlMessage, Linphone
 from line_unreadcall.notifications import notification_source
+from line_unreadcall.notifications.iphone_notifications import make_event
+from line_unreadcall.notifications.line_watch import APPLE_EPOCH, DEFAULT_IDS, decode
 from line_unreadcall.notifications.notification_source import FileNotifications
 from line_unreadcall.alerts.reminders import Reminders
 from line_unreadcall.notifications.source_sqlite import snapshot
@@ -51,6 +54,29 @@ class TestReminders(unittest.TestCase):
         self.reminders.change(self.settings | {'ai_enabled': True} | overrides)
         self.vault.read.return_value = 'key-in-memory'
         self.reminders.keys('unlock')
+
+    def test_native_and_mirrored_members_use_the_same_group_rule_and_system_prompt(self):
+        self.enable_ai(senders=[], groups=['測試組'], delay_seconds=5,
+                       ai_system_prompt='自訂系統指示', group_prompts={'測試組': '群組條件'},
+                       group_policies={'測試組': {'call_mode': 'off', 'members_enabled': True,
+                                                'members': {'甲': {'call_mode': 'ai'}}}})
+        self.now += 1
+        stamp = self.now - APPLE_EPOCH.timestamp()
+        blob = plistlib.dumps({'app': 'jp.naver.line.mac', 'req': {'titl': '甲 [測試組]', 'body': '第一則'}})
+        native = decode((1, blob, stamp, stamp), DEFAULT_IDS)
+        _, mirrored = make_event({'AppNotificationTitle': '甲', 'AppNotificationSubtitle': '測試組',
+                                  'AppNotificationCreationDate': stamp, 'AppNotificationMessage': '第二則'})
+        self.reminders.tick({'mac/1': native, 'iphone/2': mirrored})
+        self.assertEqual(len(self.reminders.pending), 1)
+        self.now += 5
+        self.reminders.tick({})
+        self.reminders.reviews[0].future.result(timeout=2)
+        messages, settings, _ = self.judge.call_args.args
+        self.assertCountEqual([msg['body'] for msg in messages], ['第一則', '第二則'])
+        self.assertEqual(settings['ai_rule'], '群組條件')
+        self.assertEqual(settings['ai_system_prompt'], '自訂系統指示')
+        self.reminders.tick({})
+        self.phone.call.assert_called_once_with(DESTINATION)
 
     def test_immediate_rule_bypasses_wait_unread_and_ai_for_new_matching_notifications(self):
         self.reminders.change(self.settings | {'ai_enabled': True,
@@ -843,6 +869,36 @@ class TestReminders(unittest.TestCase):
                 self.assertEqual(after['result'], 'off')
                 self.assertEqual(reminder_config.load(test_path), reminder_config.DEFAULTS)
 
+    def test_existing_v2_settings_and_profiles_need_no_rewrite_for_system_prompt(self):
+        original = self.reminders.settings.copy()
+        del original['ai_system_prompt']
+        original['ai_rule'] = '原有共用規則'
+        raw = json.dumps(original)
+        self.path.write_text(raw, encoding='utf-8')
+        directory = reminder_config.profiles_directory(self.path)
+        directory.mkdir()
+        profile = directory / '保留方案.json'
+        profile.write_text(raw, encoding='utf-8')
+        settings, destination, needs_save, warning = reminder_config.load_for_startup(self.path)
+        self.assertIsNone(warning)
+        self.assertFalse(needs_save)
+        self.assertEqual(destination, 'configured')
+        self.assertEqual(settings, original | {'ai_system_prompt': ''})
+        self.assertEqual(reminder_config.load_profile(self.path, '保留方案'), settings)
+        self.assertEqual(self.path.read_text(encoding='utf-8'), raw)
+        self.assertEqual(profile.read_text(encoding='utf-8'), raw)
+        self.reminders.save_profile('新方案', settings | {'ai_system_prompt': ' 自訂系統指示 '})
+        self.reminders.apply_profile('新方案')
+        saved = reminder_config.load(self.path)
+        self.assertEqual(saved['format_version'], 2)
+        self.assertEqual(saved['ai_rule'], '原有共用規則')
+        self.assertEqual(saved['ai_system_prompt'], '自訂系統指示')
+        self.reminders.apply_profile('保留方案')
+        self.assertEqual(reminder_config.load(self.path), settings)
+        for invalid in (False, 42, 'a\x00b', '字' * 3001):
+            with self.assertRaises(ValueError):
+                reminder_config.validate(settings | {'ai_system_prompt': invalid})
+
     def test_named_profiles_save_load_delete_and_report_incompatibility_upfront(self):
         work = self.settings | {'phone_name': '值班手機', 'senders': ['值班主管'],
                                 'sender_policies': {'值班主管': {'call_mode': 'immediate'}}}
@@ -898,6 +954,23 @@ class TestReminders(unittest.TestCase):
 
 
 class TestAIReview(unittest.TestCase):
+    def test_custom_system_prompt_does_not_override_the_json_contract(self):
+        settings = reminder_config.DEFAULTS | {'ai_system_prompt': '自訂系統指示', 'ai_rule': '自訂判定條件'}
+        response = {'status': 'completed', 'output': [{'type': 'message',
+                    'content': [{'type': 'output_text', 'text': '{"call":false}'}]}]}
+        with patch.object(ai_review.urllib.request, 'build_opener') as opener:
+            client = opener.return_value
+            client.open.return_value = io.BytesIO(json.dumps(response).encode())
+            self.assertIs(ai_review.approves([{'pending': True}], settings, 'test-key'), False)
+            payload = json.loads(client.open.call_args.args[0].data)
+        self.assertEqual(payload['instructions'], '自訂系統指示')
+        self.assertEqual(json.loads(payload['input'])['criteria'], '自訂判定條件')
+        fmt = payload['text']['format']
+        self.assertEqual(fmt['type'], 'json_schema')
+        self.assertTrue(fmt['strict'])
+        self.assertEqual(fmt['schema'], {'type': 'object', 'required': ['call'], 'additionalProperties': False,
+                                        'properties': {'call': {'type': 'boolean'}}})
+
     def test_luna_uses_a_bounded_text_review(self):
         response = {'status': 'completed', 'output': [{'type': 'message',
                     'content': [{'type': 'output_text', 'text': '{"call":true}'}]}]}
@@ -917,19 +990,23 @@ class TestAIReview(unittest.TestCase):
                   {'body': '請即時回覆', 'pending': True, 'criteria_override': '群內規則'}]
         settings = {'ai_model': 'mock-model', 'ai_rule': '個別規則'}
         for model_text, expected in [('{"call":true}', True), ('{"call":false}', False),
-                                     ('{"call":1}', None), ('{"call":"是"}', None)]:
+                                     ('{"call":1}', None), ('{"call":"是"}', None), ('是', None), ('否', None),
+                                     ('{"call":true,"reason":"緊急"}', None), ('{"call":"true"}', None),
+                                     ('{"call":false,"call":true}', None)]:
             response = {'status': 'completed', 'output': [{'type': 'message',
                         'content': [{'type': 'output_text', 'text': model_text}]}]}
             with patch.object(ai_review.urllib.request, 'build_opener') as opener:
                 opener.return_value.open.return_value = io.BytesIO(json.dumps(response).encode())
                 if expected is None:
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises(ai_review.ReviewResponseError):
                         ai_review.approves(events, settings, 'test-key')
                 else:
                     self.assertIs(ai_review.approves(events, settings, 'test-key'), expected)
                 request = opener.return_value.open.call_args.args[0]
                 body = json.loads(request.data)
                 self.assertEqual(body['instructions'], ai_review.SYSTEM_INSTRUCTIONS)
+                self.assertIn('{"call":true}', body['instructions'])
+                self.assertIn('{"call":false}', body['instructions'])
                 inputs = json.loads(body['input'])
                 self.assertEqual(inputs['criteria'], '個別規則')
                 self.assertEqual([note['pending'] for note in inputs['messages']], [False, True])

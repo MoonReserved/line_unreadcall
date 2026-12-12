@@ -21,6 +21,8 @@
 </div></section>
 <section id="reminder" hidden>
 <div class="heading"><h1>電話提醒</h1><span id="reminderState" class="status" role="status">正在讀取設定</span></div>
+<p id="saveHint">按「檢查撥號環境」或切換到其他分頁時，會先儲存並套用已修改的提醒設定。OpenAI 金鑰需另外儲存。</p>
+<p id="saveError" role="alert" hidden></p>
 <div class="apiGrid reminder-grid">
 <article id="profilePanel" class="settings-footer settings-form">
   <h2>設定方案與一鍵清空</h2>
@@ -78,15 +80,15 @@
       <label>關鍵字或布林條件（每行一條，英文不分大小寫）
         <textarea class="keywords" rows="3" placeholder="緊急&#10;(車禍 OR 火災) AND 請支援&#10;重要 AND NOT 測試" spellcheck="false" required disabled></textarea>
       </label>
-      <div class="keyword-help">
-        <p class="keyword-help-title">用法說明（支援單純關鍵字與布林邏輯）：</p>
+      <details class="keyword-help">
+        <summary class="keyword-help-title">用法說明（支援單純關鍵字與布林邏輯）</summary>
         <ul>
           <li><b>直接輸入、不需加引號</b>：字詞或含空白片語直接填寫即可（如 <code>緊急</code>、<code>Apple Pay</code>），不需要自己加引號；比對通知內文時英文不分大小寫。</li>
           <li><b>布林運算子</b>：可用 <code>AND</code>（同時包含）、<code>OR</code>（包含任一）、<code>NOT</code>（排除後方條件）。運算子不分大小寫，前後請留空白或緊鄰半形括號，例如 <code>緊急 AND 回電</code>、<code>重要 AND NOT 測試</code>。</li>
           <li><b>半形括號內優先</b>：請用<b>半形括號</b> <code>( )</code> 指定優先順序（支援多層巢狀），例如 <code>(車禍 OR 火災) AND 請支援</code>、<code>緊急 AND NOT (測試 OR 演習)</code>；未加括號時依 <code>NOT</code> → <code>AND</code> → <code>OR</code> 順序計算。</li>
           <li><b>多行規則</b>：每行代表一條獨立條件，<b>符合其中任一行就立即撥號</b>（若要排除字詞請寫在同一行，勿單獨換行寫 <code>NOT</code>）。最多 100 行，每行最多 100 字。</li>
         </ul>
-      </div>
+      </details>
     </div>
     <label><span class="mode-label">撥號方式</span>
       <select class="call-mode">
@@ -165,10 +167,24 @@
       <label class="check"><input type="checkbox" id="aiEnabled" form="reminderForm">允許這台電腦使用 OpenAI 審核</label>
       <div id="aiFields" class="settings-form">
         <label for="aiModel">模型</label><input id="aiModel" form="reminderForm" type="text" maxlength="80">
-        <div class="rule-heading"><label for="aiRule">共用判定提示詞</label><button class="outline" id="resetPrompt" type="button">改用預設</button></div>
-        <textarea id="aiRule" form="reminderForm" rows="6" maxlength="3000" placeholder="留空即套用共用預設提示詞"></textarea>
-        <details><summary>查看共用預設提示詞</summary><p id="defaultPromptPreview" class="prompt-preview"></p></details>
-        <p>AI 規則需要允許 OpenAI 並解鎖金鑰後才會執行。程式會固定檢查 AI 的判定格式。</p>
+        <div class="rule-heading">
+          <label for="aiRule">共用判定提示詞 <span class="prompt-source" id="ruleSource"></span></label>
+          <button class="outline" id="resetPrompt" type="button">改用預設</button>
+        </div>
+        <textarea id="aiRule" form="reminderForm" rows="10" maxlength="3000" aria-describedby="ruleHelp" placeholder="留空即套用共用預設提示詞"></textarea>
+        <p id="ruleHelp">在這裡寫哪些情況需要來電。個別人員或群組未設定提示詞時，會使用這份共用條件。留空即套用預設。</p>
+        <details id="rulePreview" hidden><summary>查看共用預設提示詞</summary><p id="defaultPromptPreview" class="prompt-preview"></p></details>
+        <p id="restartNotice" class="compat-notice" role="alert" hidden>網頁已更新。請先儲存目前設定，再重新啟動程式，才能編輯系統提示詞並使用新版通知解析。</p>
+        <div id="systemPromptPanel" class="settings-form system-prompt">
+          <div class="rule-heading">
+            <label for="aiSystemPrompt">系統提示詞 <span class="prompt-source" id="systemSource"></span></label>
+            <button class="outline" id="resetSystemPrompt" type="button" disabled>還原系統預設</button>
+          </div>
+          <p id="systemWarning"><strong>修改會影響所有 AI 審核。</strong>Python 只接受 <code>{"call":true}</code> 或 <code>{"call":false}</code>。若附加理由、其他欄位或純文字，這批審核會失敗，不會撥號。請保留格式要求及忽略通知內指令的規則。</p>
+          <textarea id="aiSystemPrompt" form="reminderForm" rows="12" maxlength="3000" readonly aria-describedby="systemWarning" placeholder="留空即套用系統預設提示詞"></textarea>
+          <label class="check"><input id="editSystemPrompt" type="checkbox">我了解風險，允許編輯系統提示詞</label>
+        </div>
+        <p>啟用 OpenAI 審核並解鎖金鑰後，AI 規則才會執行。</p>
         <details><summary>Token 用量與每月預算</summary>
           <div class="settings-pair">
             <label>輸入單價（美元／百萬 tokens）<input id="inputPrice" form="reminderForm" type="number" min="0" max="100000" step="0.000001" required></label>
@@ -245,6 +261,11 @@
 <section id="about" hidden>
   <div class="heading"><h1>說明與授權</h1></div>
   <div class="apiGrid about-grid">
+    <article>
+      <h2>line_unreadcall v2.1.0</h2>
+      <p>通知解析以 <strong>macOS 26.5.2（25F84）</strong> 為準。Mac 版 LINE 從「傳訊者 [群組名稱]」拆出兩個名稱。iPhone 轉送則分別讀取標題與副標題。兩種來源都優先使用通知中明確提供的欄位。</p>
+      <p>提醒設定格式仍為第 2 版，可沿用現有設定與方案。</p>
+    </article>
     <article>
       <h2>開發者與專案授權</h2>
       <p>桃園市政府警察局大溪分局三元派出所所長 黃郁翔</p>

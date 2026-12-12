@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from line_unreadcall.notifications.capture_notifications import capture_mirror, prepare_archive
-from line_unreadcall.notifications.iphone_notifications import Mirror, line_directories
+from line_unreadcall.notifications.iphone_notifications import Mirror, line_directories, make_event
 
 GUID = '91DE0541-0F08-433E-A3FD-1C13C2DD1A12'
 OTHER = '6F1FF86D-8CD7-4D6D-A8DE-B59EF7432934'
@@ -31,6 +31,17 @@ def archived(root):
 
 
 class TestMirror(unittest.TestCase):
+    def test_mirror_title_brackets_are_part_of_the_name(self):
+        fields = {'AppNotificationTitle': '測試員 [甲]', 'AppNotificationSubTitle': '測試群組'}
+        _, event = make_event(fields)
+        self.assertEqual((event['sender'], event['conversation']), ('測試員 [甲]', '測試群組'))
+        self.assertIn('iPhone', event['sender_source'])
+        _, event = make_event({'AppNotificationTitle': '測試員 [甲]'})
+        self.assertIsNone(event['sender'])
+        self.assertIsNone(event['conversation'])
+        _, event = make_event(fields | {'senderDisplayName': '乙', 'AppNotificationConversationName': '乙組'})
+        self.assertEqual((event['sender'], event['conversation']), ('乙', '乙組'))
+
     def test_archived_mapping_records_and_live_updates(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

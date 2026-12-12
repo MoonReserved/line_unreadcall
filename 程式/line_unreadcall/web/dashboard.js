@@ -74,7 +74,9 @@ function drawList(events) {
     const row=node('button',null,'item'+(event===active?' active':''));
     row.setAttribute('aria-pressed',String(event===active));
     const top=node('div',null,'metaLine');top.append(tag(event),node('time',stamp(event.time,true)));
-    row.append(top,node('b',event.sender || event.title || '未提供顯示名稱'),node('span',event.body || '無文字預覽','snippet'));
+    const name = event.sender && event.conversation ? event.sender + ' · ' + event.conversation
+      : event.sender || event.title || '未提供顯示名稱';
+    row.append(top,node('b',name),node('span',event.body || '無文字預覽','snippet'));
     row.onclick=()=>{selected=event.notification_id;drawList(events);};
     list.append(row);
   }
@@ -110,34 +112,46 @@ async function refresh() {
 }
 const tabs = ['inbox', 'reminder', 'diagnostics', 'api', 'about'];
 let enabledEdited = false;
-function tab(page) {
-  for (const name of tabs) {
-    $(name).hidden = name !== page;
-    $(name+'Tab').removeAttribute('aria-current');
-  }
-  $(page+'Tab').setAttribute('aria-current','page');
+let savedForm, pendingSave, navigating = false;
+function formValues() {
+  // Include dynamically added rules and controls associated via form="reminderForm".
+  // The reminder switch also changes remotely, so track local edits to it separately.
+  return JSON.stringify(Array.from($('reminderForm').elements)
+    .filter(el => el.id !== 'reminderEnabled' && el.matches('input, textarea, select'))
+    .map(el => el.type === 'checkbox' ? el.checked : el.value));
 }
-$('inboxTab').onclick=()=>tab('inbox');
-$('apiTab').onclick=()=>tab('api');
-$('aboutTab').onclick=()=>tab('about');
-async function openReminder(focusSip=false) {
-  tab('reminder');
+async function navigate(page, target) {
+  if (navigating) return;
+  navigating = true;
   try {
-    fillSettings(await api('reminders/settings'));
-    if (focusSip) $('phoneSip').focus();
+    if (!$('reminder').hidden) {
+      if (pendingSave && !(await pendingSave)) return;
+      if ($('reminder').inert) return;
+      if (page !== 'reminder' && (enabledEdited || formValues() !== savedForm)) {
+        if (!(await saveSettings())) return;
+      }
+    } else if (page === 'reminder') {
+      fillSettings(await api('reminders/settings'));
+    }
+    for (const name of tabs) {
+      $(name).hidden = name !== page;
+      $(name+'Tab').removeAttribute('aria-current');
+    }
+    $(page+'Tab').setAttribute('aria-current','page');
+    if (page === 'diagnostics') refreshDiagnostics();
+    if (target === 'phoneSip') $('phoneSip').focus();
+    else if (target) $(target).scrollIntoView({block:'start'});
+  } catch (error) {
+    alertUser(error.message);
+  } finally {
+    navigating = false;
   }
-  catch (error) { $('settingsFeedback').textContent=error.message; }
 }
-$('reminderTab').onclick=()=>openReminder();
-$('dialSettings').onclick=()=>openReminder(true);
-$('jumpToKey').onclick=async()=>{
-  await openReminder();
-  $('keyPanel').scrollIntoView({block:'start'});
-};
-$('jumpToProfile').onclick=async()=>{
-  await openReminder();
-  $('profilePanel').scrollIntoView({block:'start'});
-};
+for (const page of tabs) $(page+'Tab').onclick = () => navigate(page);
+$('dialHelp').onclick = () => navigate('diagnostics');
+$('dialSettings').onclick = () => navigate('reminder', 'phoneSip');
+$('jumpToKey').onclick = () => navigate('reminder', 'keyPanel');
+$('jumpToProfile').onclick = () => navigate('reminder', 'profilePanel');
 async function refreshDiagnostics() {
   $('recheckDial').disabled = true;
   $('dialCheckFeedback').textContent = '正在檢查本機設定。';
@@ -179,10 +193,6 @@ async function refreshDiagnostics() {
     $('recheckDial').disabled = false;
   }
 }
-function openDiagnostics() {
-  tab('diagnostics');
-  refreshDiagnostics();
-}
 function showLastDial(attempt) {
   let text = '尚無紀錄';
   if (attempt) {
@@ -199,8 +209,6 @@ function showLastDial(attempt) {
   }
   if ($('lastDial').textContent !== text) $('lastDial').textContent = text;
 }
-$('diagnosticsTab').onclick = openDiagnostics;
-$('dialHelp').onclick = openDiagnostics;
 $('recheckDial').onclick = refreshDiagnostics;
 const resultNames = {
   off:'提醒已關閉', incompatible_settings:'設定檔不相容，已暫停提醒', waiting:'等待新通知', countdown:'正在收集同一對象或群組的通知',
@@ -544,6 +552,22 @@ function readRules(list) {
   return [names, Object.fromEntries(rules.filter(([, prompt]) => prompt).map(([name, prompt])=>[name, prompt])),
     Object.fromEntries(rules.map(([name, , policy])=>[name, policy]))];
 }
+let defaultRule = '', defaultSystemPrompt = '';
+function customPrompt(id, fallback) {
+  const text = $(id).value.trim();
+  return text === fallback ? '' : text;
+}
+function showPromptSources() {
+  const customRule = customPrompt('aiRule', defaultRule);
+  $('ruleSource').textContent = customRule ? '自訂' : '使用預設';
+  $('rulePreview').hidden = !customRule;
+  $('systemSource').textContent = customPrompt('aiSystemPrompt', defaultSystemPrompt) ? '自訂' : '使用預設';
+}
+function setSystemEditing(editing) {
+  $('editSystemPrompt').checked = editing;
+  $('aiSystemPrompt').readOnly = !editing;
+  $('resetSystemPrompt').disabled = !editing;
+}
 function fillPreferences(s) {
   enabledEdited=false;
   $('reminderEnabled').checked=s.enabled;
@@ -556,7 +580,10 @@ function fillPreferences(s) {
   $('callCooldown').value=s.cooldown_seconds;
   $('aiEnabled').checked=s.ai_enabled;
   $('aiModel').value=s.ai_model;
-  $('aiRule').value=s.ai_rule;
+  $('aiRule').value=s.ai_rule || defaultRule;
+  $('aiSystemPrompt').value=s.ai_system_prompt || defaultSystemPrompt;
+  setSystemEditing(false);
+  showPromptSources();
   $('pollSeconds').value=s.poll_seconds;
   $('monthlyBudget').value=s.monthly_budget;
   $('inputPrice').value=s.input_price;
@@ -578,7 +605,9 @@ function collectFormSettings() {
     delay_seconds:Number($('callDelay').value),
     cooldown_seconds:Number($('callCooldown').value),
     ai_enabled:$('aiEnabled').checked,
-    ai_model:$('aiModel').value, ai_rule:$('aiRule').value, poll_seconds:Number($('pollSeconds').value),
+    ai_model:$('aiModel').value, ai_rule:customPrompt('aiRule', defaultRule),
+    ai_system_prompt:defaultSystemPrompt ? customPrompt('aiSystemPrompt', defaultSystemPrompt) : undefined,
+    poll_seconds:Number($('pollSeconds').value),
     monthly_budget:Number($('monthlyBudget').value), input_price:Number($('inputPrice').value),
     output_price:Number($('outputPrice').value),
   };
@@ -640,8 +669,15 @@ function fillProfiles(profiles=[], selectedName='') {
   updateProfileSelectionUI();
 }
 function fillSettings(result, selectedProfile='') {
+  defaultRule = result.default_rule;
+  // Static assets can update while the previous Python process is still running.
+  defaultSystemPrompt = result.default_system_prompt || '';
+  $('restartNotice').hidden = Boolean(defaultSystemPrompt);
+  $('systemPromptPanel').hidden = !defaultSystemPrompt;
+  $('defaultPromptPreview').textContent = defaultRule;
   fillPreferences(result.settings);
-  $('defaultPromptPreview').textContent=result.default_rule;
+  savedForm = formValues();
+  $('saveError').hidden = true;
   fillProfiles(result.profiles, selectedProfile || $('profileSelect').value);
   showCompatBanner(result);
   showKeyState(result);
@@ -678,7 +714,18 @@ function showKeyState(result) {
 }
 $('addSender').onclick=()=>appendRule('senderRules', 'LINE 人員名稱').focus();
 $('addGroup').onclick=()=>appendRule('groupRules', 'LINE 群組名稱').focus();
-$('resetPrompt').onclick=()=>{$('aiRule').value='';$('aiRule').focus();};
+$('aiRule').oninput = $('aiSystemPrompt').oninput = showPromptSources;
+$('editSystemPrompt').onchange = e => setSystemEditing(e.target.checked);
+$('resetPrompt').onclick = () => {
+  $('aiRule').value = defaultRule;
+  showPromptSources();
+  $('aiRule').focus();
+};
+$('resetSystemPrompt').onclick = () => {
+  $('aiSystemPrompt').value = defaultSystemPrompt;
+  setSystemEditing(false);
+  showPromptSources();
+};
 $('reminderEnabled').onchange=()=>{enabledEdited=true;};
 $('reminder').addEventListener('invalid', e=>{
   const field=e.target;
@@ -714,7 +761,7 @@ $('saveProfile').onclick = async () => {
     const result = await api('reminders/profiles', 'POST', {action:'save', name, settings, overwrite:exists});
     ++requestNumber;
     fillProfiles(result.profiles, result.saved_profile || name);
-    $('profileFeedback').textContent = `已另存設定方案「${result.saved_profile || name}」。若要立即作為目前生效設定，請按「載入並套用」或底部的「儲存提醒設定」。`;
+    $('profileFeedback').textContent = `已另存設定方案「${result.saved_profile || name}」。按「儲存提醒設定」、檢查撥號環境或切換分頁時，會套用表單中的變更。`;
   } catch (error) {
     $('profileFeedback').textContent = error.message;
     $('settingsFeedback').textContent = error.message;
@@ -730,7 +777,7 @@ $('loadProfile').onclick = async () => {
     updateProfileSelectionUI();
     return;
   }
-  $('loadProfile').disabled = true;
+  $('reminder').inert = true;
   $('profileFeedback').textContent = `正在載入並套用「${name}」…`;
   try {
     const result = await api('reminders/profiles', 'POST', {action:'load', name});
@@ -743,6 +790,7 @@ $('loadProfile').onclick = async () => {
     $('profileFeedback').textContent = error.message;
     $('settingsFeedback').textContent = error.message;
   } finally {
+    $('reminder').inert = false;
     updateProfileSelectionUI();
   }
 };
@@ -764,7 +812,7 @@ $('deleteProfile').onclick = async () => {
 };
 async function resetCurrentSettings() {
   if (!confirm('確定要一鍵清空目前的提醒設定並恢復為預設值嗎？\n（電話提醒將立即關閉；已另存的設定方案與鑰匙圈金鑰不會被刪除。）')) return;
-  $('resetSettingsTop').disabled = $('resetSettingsBottom').disabled = true;
+  $('reminder').inert = true;
   $('settingsFeedback').textContent = $('profileFeedback').textContent = '正在清空目前設定…';
   try {
     const result = await api('reminders/settings/reset', 'POST', {});
@@ -777,24 +825,37 @@ async function resetCurrentSettings() {
     $('settingsFeedback').textContent = error.message;
     $('profileFeedback').textContent = error.message;
   } finally {
-    $('resetSettingsTop').disabled = $('resetSettingsBottom').disabled = false;
+    $('reminder').inert = false;
   }
 }
 $('resetSettingsTop').onclick = resetCurrentSettings;
 $('resetSettingsBottom').onclick = resetCurrentSettings;
-$('reminderForm').onsubmit=async e=>{
-  e.preventDefault();
-  const button=e.submitter;
-  if (button) button.disabled=true;
-  $('settingsFeedback').textContent='正在儲存提醒設定。';
+async function persistSettings() {
+  $('saveError').hidden = true;
+  $('settingsFeedback').textContent = '正在儲存提醒設定。';
   try {
     const data = collectFormSettings();
-    const result=await api('reminders/settings','POST',data);
+    $('reminder').inert = true;
+    const result = await api('reminders/settings', 'POST', data);
     ++requestNumber;
     fillSettings(result);
-    $('settingsFeedback').textContent='已儲存設定。';
-  } catch (error) { $('settingsFeedback').textContent=error.message; }
-  finally { if (button) button.disabled=false; }
+    $('settingsFeedback').textContent = '已儲存設定。';
+    return true;
+  } catch (error) {
+    $('saveError').textContent = $('settingsFeedback').textContent = '尚未儲存，已保留輸入內容。' + error.message;
+    $('saveError').hidden = false;
+    return false;
+  } finally {
+    $('reminder').inert = false;
+  }
+}
+function saveSettings() {
+  if (!pendingSave) pendingSave = persistSettings().finally(() => { pendingSave = null; });
+  return pendingSave;
+}
+$('reminderForm').onsubmit = e => {
+  e.preventDefault();
+  return saveSettings();
 };
 $('exportRules').onclick = async () => {
   try {
@@ -811,6 +872,7 @@ $('exportRules').onclick = async () => {
 $('importRules').onchange = async e => {
   const file = e.target.files[0];
   if (!file) return;
+  $('reminder').inert = true;
   try {
     if (file.size > 1048576) throw new Error('設定檔超過 1 MiB。');
     let parsed;
@@ -822,13 +884,13 @@ $('importRules').onchange = async e => {
     const validated = await api('reminders/settings/preview','POST',parsed);
     fillPreferences(validated);
     enabledEdited = true;
-    $('settingsFeedback').textContent='檔案相容，已載入預覽。核對電話提醒開關與手機帳號後，按「儲存提醒設定」套用（也可另存為設定方案）。';
+    $('settingsFeedback').textContent='檔案相容，已載入預覽。請核對提醒開關、手機帳號和系統提示詞。儲存、檢查撥號環境或切換分頁時會套用設定。';
   } catch (error) {
     const msg = error.message.startsWith('匯入檔案不相容') ? error.message : `匯入檔案不相容：${error.message}（未套用任何變更）`;
     $('settingsFeedback').textContent = msg;
     $('profileFeedback').textContent = msg;
   }
-  finally { e.target.value=''; }
+  finally { $('reminder').inert = false; e.target.value=''; }
 };
 async function manageKey(action) {
   const data={action};

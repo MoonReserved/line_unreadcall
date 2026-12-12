@@ -18,7 +18,8 @@ from xml.parsers.expat import ExpatError
 from .source_sqlite import open_readonly, snapshot, source_version
 
 DEFAULT_DB = Path.home() / 'Library/Group Containers/group.com.apple.usernoted/db2/db'
-APP_NAMES = {'jp.naver.line.mac': 'LINE', 'jp.naver.line': 'LINE',
+MAC_LINE_ID = 'jp.naver.line.mac'
+APP_NAMES = {MAC_LINE_ID: 'LINE', 'jp.naver.line': 'LINE',
              'com.apple.MobileSMS': '訊息'}
 DEFAULT_IDS = frozenset(APP_NAMES)
 APPLE_EPOCH = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
@@ -49,6 +50,24 @@ def sender_info(req, app, title):
         if sum(c.isdigit() for c in title) >= 3:
             return title, '通知標題中的號碼'
     return None, None
+
+
+def complete_mac_line_names(event):
+    """Fill missing fields from the native LINE title on macOS 26.5.2 (25F84)."""
+    title = event.get('title')
+    if not title or (event.get('sender') and event.get('conversation')):
+        return
+    match = re.fullmatch(r'([^\[\]\r\n]+)\[([^\[\]\r\n]+)\]', title.strip())
+    if not match:
+        return
+    sender, group = (part.strip() for part in match.groups())
+    if not sender or not group:
+        return
+    if not event.get('sender'):
+        event['sender'] = sender
+        event['sender_source'] = 'Mac LINE 通知標題（傳訊者 [群組名稱]）'
+    if not event.get('conversation'):
+        event['conversation'] = group
 
 
 def app_id(value, registered, allowed):
@@ -96,10 +115,13 @@ def decode(row, allowed):
             if isinstance(name, str) and name.strip():
                 group = name
                 break
-    return {'id': rec_id, 'app': app, 'app_name': APP_NAMES.get(app, app),
-            'registered_app': registered, 'payload_app': value.get('app') if isinstance(value.get('app'), str) else None,
-            'time': stamp, 'sender': sender, 'sender_source': evidence, 'conversation': group,
-            'title': title, 'subtitle': subtitle, 'body': field('body')}
+    event = {'id': rec_id, 'app': app, 'app_name': APP_NAMES.get(app, app),
+             'registered_app': registered, 'payload_app': value.get('app') if isinstance(value.get('app'), str) else None,
+             'time': stamp, 'sender': sender, 'sender_source': evidence, 'conversation': group,
+             'title': title, 'subtitle': subtitle, 'body': field('body')}
+    if app == MAC_LINE_ID:
+        complete_mac_line_names(event)
+    return event
 
 
 def newest(db):

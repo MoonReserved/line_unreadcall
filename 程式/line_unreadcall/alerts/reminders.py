@@ -168,6 +168,7 @@ class Reminders:
         result = self.snapshot()
         result['usage'] = self.usage_status()
         result['default_rule'] = self.default_rule
+        result['default_system_prompt'] = ai_review.SYSTEM_INSTRUCTIONS
         result['profiles'] = self.list_profiles()
         try:
             result['key_saved'] = self.vault.has_key()
@@ -410,7 +411,8 @@ class Reminders:
         if not self.review_slots.acquire(blocking=False):
             self.status = 'ai_busy'
             return
-        review_settings = {k: settings[k] for k in ('ai_model', 'input_price', 'output_price', 'monthly_budget')}
+        review_settings = {k: settings[k] for k in ('ai_model', 'ai_system_prompt', 'input_price',
+                                                     'output_price', 'monthly_budget')}
         review_settings['ai_rule'] = prompt
         try:
             future = self.executor.submit(self.judge_batch, messages, review_settings, self.review_generation)

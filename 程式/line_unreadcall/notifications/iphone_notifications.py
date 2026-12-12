@@ -133,11 +133,13 @@ def make_event(fields):
         stamp = None
     sender, evidence = sender_info(fields,LINE_ID,title)
     conversation = first_text(fields,'AppNotificationConversationName','groupName','conversationName')
-    if title and subtitle and title != subtitle:
+    # iPhone mirror on macOS 26.5.2 (25F84) uses separate fields. Brackets
+    # in a title here belong to the sender's display name.
+    if title and subtitle and title.strip() != subtitle.strip():
         if not sender:
-            sender,evidence=title,'iPhone LINE 通知標題（依標題與副標題版面判讀）'
+            sender, evidence = title.strip(), 'iPhone LINE 通知標題（依標題與副標題版面判讀）'
         if not conversation:
-            conversation=subtitle
+            conversation = subtitle.strip()
     identifier = first_text(fields,'AppNotificationIdentifier','AppNotificationRecordID','AppNotificationID',
                             'AppNotificationUniversalIdentifier','AppNotificationRequestIdentifier')
     if not identifier:

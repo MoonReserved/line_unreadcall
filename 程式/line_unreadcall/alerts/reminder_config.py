@@ -49,6 +49,7 @@ DEFAULTS = {
     'ai_enabled': False,
     'ai_model': DEFAULT_AI_MODEL,
     'ai_rule': '',
+    'ai_system_prompt': '',
 }
 
 
@@ -176,7 +177,8 @@ def validate(data):
             raise ValueError('提醒規則必須對應已設定的 LINE 人員或群組')
         fallback = {'call_mode': 'ai' if result['ai_enabled'] else 'immediate'}
         result[field] = {name: parse(policies.get(name, fallback)) for name in names}
-    for field, limit in [('phone_name', 120), ('phone_sip', 240), ('desktop_sip', 240), ('ai_model', 80), ('ai_rule', MAX_PROMPT)]:
+    for field, limit in [('phone_name', 120), ('phone_sip', 240), ('desktop_sip', 240),
+                         ('ai_model', 80), ('ai_rule', MAX_PROMPT), ('ai_system_prompt', MAX_PROMPT)]:
         value = result[field]
         if not isinstance(value, str) or len(value) > limit or '\x00' in value:
             raise ValueError('提醒設定內容過長或格式錯誤')

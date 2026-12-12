@@ -18,5 +18,6 @@
   "monthly_budget": 0,
   "ai_enabled": false,
   "ai_model": "gpt-6-luna",
-  "ai_rule": ""
+  "ai_rule": "",
+  "ai_system_prompt": ""
 }

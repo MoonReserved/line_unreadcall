@@ -14,12 +14,44 @@ from line_unreadcall.notifications.line_watch import open_readonly, newest, read
 from line_unreadcall.notifications.capture_notifications import capture_snapshot, prepare_archive
 from contextlib import closing, redirect_stdout
 from io import StringIO
-from line_unreadcall.notifications.line_watch import record_query
+from line_unreadcall.notifications.line_watch import decode, record_query
 
 MODULE = 'line_unreadcall.notifications.line_watch'
 
 
 class TestWatch(unittest.TestCase):
+    def test_native_line_title_splits_sender_and_group_without_losing_raw_title(self):
+        for title in ('甲 [測試群組]', '甲[測試群組]', ' 甲　[ 測試群組 ]  '):
+            with self.subTest(title=title):
+                blob = plistlib.dumps({'req': {'titl': title, 'subt': '其他文字'}}, fmt=plistlib.FMT_BINARY)
+                event = decode((1, blob, 0, 1, 'jp.naver.line.mac'), DEFAULT_IDS)
+                self.assertEqual((event['sender'], event['conversation']), ('甲', '測試群組'))
+                self.assertEqual((event['title'], event['subtitle']), (title, '其他文字'))
+                self.assertIn('Mac LINE', event['sender_source'])
+
+    def test_native_line_names_prefer_explicit_fields(self):
+        for info, expected in [
+            ({'senderName': '乙'}, ('乙', '甲組')),
+            ({'conversationName': '乙組'}, ('甲', '乙組')),
+            ({'senderName': '乙', 'groupName': '乙組'}, ('乙', '乙組')),
+        ]:
+            blob = plistlib.dumps({'app': 'jp.naver.line.mac', 'req': {'titl': '甲 [甲組]', 'info': info}})
+            event = decode((1, blob, 0, 1), DEFAULT_IDS)
+            self.assertEqual((event['sender'], event['conversation']), expected)
+            if 'senderName' in info:
+                self.assertEqual(event['sender_source'], 'req.info.senderName')
+
+    def test_bracket_inference_skips_ambiguous_names_and_other_apps(self):
+        titles = ['甲', '[甲組]', '甲 [ ]', '甲 [未完', '甲 [甲組] 附註', '甲 [[甲組]]', '甲\n[甲組]']
+        cases = [('jp.naver.line.mac', title) for title in titles]
+        cases.extend([('jp.naver.line', '甲 [甲組]'), ('com.apple.MobileSMS', '甲 [甲組]')])
+        for app, title in cases:
+            with self.subTest(app=app, title=title):
+                blob = plistlib.dumps({'app': app, 'req': {'titl': title, 'body': '甲 [甲組]'}})
+                event = decode((1, blob, 0, 1), DEFAULT_IDS)
+                self.assertIsNone(event['sender'])
+                self.assertIsNone(event['conversation'])
+
     def test_wal_and_filters(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'db'
