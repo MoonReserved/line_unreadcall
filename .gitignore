@@ -12,6 +12,7 @@
 
 # Runtime data and secrets in any supported layout.
 資料/
+設定/設定檔/
 *.sqlite*
 *.db
 *.db-*

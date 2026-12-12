@@ -6,8 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAM_DIR = Path('程式')
 SETTINGS_FILE = Path('設定') / 'reminder_settings.json'
+PROFILES_DIR = SETTINGS_FILE.with_name('設定檔')
 DEFAULT_PROMPT_FILE = SETTINGS_FILE.with_name('共用預設審核提示詞.txt')
-LEGACY_PROMPT_FILE = SETTINGS_FILE.with_name('預設審核提示詞.txt')
 DATA_DIR = Path('資料')
 ARCHIVE_FILE = DATA_DIR / '收件匣' / 'notification_messages.sqlite3'
 DIAGNOSTICS_DIR = DATA_DIR / '診斷'

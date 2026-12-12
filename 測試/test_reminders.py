@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from line_unreadcall.alerts import ai_review, reminder_config
+from line_unreadcall.alerts import ai_review, keyword_logic, reminder_config
 from line_unreadcall.notifications.capture_notifications import prepare_archive, protect_inputs
 from line_unreadcall.alerts.linphone_adapter import ControlMessage, Linphone
 from line_unreadcall.notifications import notification_source
@@ -54,7 +54,7 @@ class TestReminders(unittest.TestCase):
 
     def test_immediate_rule_bypasses_wait_unread_and_ai_for_new_matching_notifications(self):
         self.reminders.change(self.settings | {'ai_enabled': True,
-            'sender_policies': {'指定人員': {'immediate': True, 'unread': True, 'ai': True,
+            'sender_policies': {'指定人員': {'call_mode': 'immediate',
                                           'delay_seconds': 300, 'poll_seconds': 2}}})
         self.now = 1001
         self.reminders.tick(self.event(999) | self.event(self.now, key='mac/other', sender='未指定'))
@@ -152,8 +152,8 @@ class TestReminders(unittest.TestCase):
         self.now = dt.datetime(2026, 12, 11, 22, 59, 59).timestamp()
         self.reminders.change(self.settings | {'groups': ['測試群組'], 'group_policies': {'測試群組': {
             'group_enabled': False, 'members_enabled': False, 'call_mode': 'off',
-            'schedule': {'group_enabled': True, 'members_enabled': False, 'immediate': True,
-                         'unread': True, 'ai': True, 'start': '23:00', 'end': '07:00'},
+            'schedule': {'group_enabled': True, 'members_enabled': False, 'call_mode': 'immediate',
+                         'start': '23:00', 'end': '07:00'},
         }}})
         self.reminders.tick(self.event(self.now, conversation='測試群組'))
         self.phone.call.assert_not_called()
@@ -393,14 +393,14 @@ class TestReminders(unittest.TestCase):
         self.reminders.tick(events)
         self.phone.call.assert_called_once_with(DESTINATION)
 
-    def test_migrated_unread_rules_call_on_their_poll_interval(self):
-        unread = {'unread': True, 'ai': False}
+    def test_custom_immediate_rules_call_on_their_poll_interval(self):
+        immediate = {'call_mode': 'immediate'}
         self.reminders.change(self.settings | {
             'senders': ['指定人員', '其他人'], 'groups': ['測試群組'],
-            'sender_policies': {'指定人員': unread | {'delay_seconds': 7, 'poll_seconds': 2}},
-            'group_policies': {'測試群組': unread | {
+            'sender_policies': {'指定人員': immediate | {'delay_seconds': 7, 'poll_seconds': 2}},
+            'group_policies': {'測試群組': immediate | {
                 'delay_seconds': 12, 'poll_seconds': 3,
-                'members': {'指定人員': unread | {'poll_seconds': 4}},
+                'members': {'指定人員': immediate | {'poll_seconds': 4}},
             }},
         })
         self.assertEqual(self.reminders.poll_intervals(), {2, 3, 4, 5})
@@ -488,6 +488,69 @@ class TestReminders(unittest.TestCase):
                 self.assertEqual(self.reminders.collection_wait(), float('inf'))
                 self.assertFalse(self.reminders.reviews)
                 self.judge.assert_not_called()
+
+    def test_boolean_keyword_precedence_parentheses_and_unquoted_phrases(self):
+        cases = [
+            ('甲 OR 乙 AND 丙', [('只有甲', True), ('只有乙', False), ('有乙也有丙', True)]),
+            ('(甲 OR 乙) AND 丙', [('只有甲', False), ('甲與丙', True), ('乙與丙', True)]),
+            ('NOT 測試 AND 緊急', [('緊急事故', True), ('緊急測試', False), ('一般訊息', False)]),
+            ('NOT (測試 AND 演習)', [('只有測試', True), ('測試與演習', False)]),
+            ('((車禍 or 火災)AND(大溪 or 三元)) and not(演習 OR 測試)', [
+                ('大溪路口車禍，請支援', True),
+                ('三元火警通報', False),
+                ('三元火災通報', True),
+                ('大溪火災演習通報', False),
+            ]),
+            ('(Apple Pay OR Line Pay) AND 刷卡失敗', [
+                ('客戶 apple pay 刷卡失敗請協助', True),
+                ('客戶 Apple   Pay 刷卡失敗', False),
+                ('客戶 Line Pay 成功', False),
+            ]),
+            ('Android 更新 AND order 異常 AND NOT note', [
+                ('ANDROID 更新後 ORDER 異常', True),
+                ('Android 更新後 order 異常 (note)', False),
+            ]),
+            ('（公告） AND OR室 AND 5" 螢幕 AND don\'t panic', [
+                ('（公告）請至OR室檢查 5" 螢幕，Don\'t Panic！', True),
+                ('(公告) 請至OR室檢查 5" 螢幕，don\'t panic', False),
+            ]),
+            ('"rock and roll" AND "(1)"', [
+                ('今晚 (1) Rock and Roll 現場', True),
+                ('今晚 1 rock and roll 現場', False),
+            ]),
+        ]
+        for expression, samples in cases:
+            for body, expected in samples:
+                with self.subTest(expression=expression, body=body):
+                    self.assertIs(keyword_logic.matches_expression(body, expression), expected)
+
+        self.enable_ai(delay_seconds=10, sender_policies={'指定人員': {
+            'call_mode': 'ai', 'keywords_enabled': True,
+            'keywords': ['(車禍 OR 火災) AND 請支援 AND NOT 測試', 'Apple Pay AND 失敗'],
+        }})
+        self.now = 1001
+        self.reminders.tick(self.event(self.now, 'mac/test', body='車禍請支援（系統測試）'))
+        self.phone.call.assert_not_called()
+        self.assertEqual(len(self.reminders.pending), 1)
+        self.now = 1002
+        self.reminders.tick(self.event(self.now, 'mac/hit', body='大溪火災，請支援！'))
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.now = 1130
+        self.reminders.tick(self.event(self.now, 'mac/hit2', body='VIP apple pay 付款失敗'))
+        self.assertEqual(self.phone.call.call_count, 2)
+
+    def test_boolean_keyword_syntax_errors_are_rejected(self):
+        invalid_expressions = [
+            '()', '(   )', '(緊急 OR 急件', '緊急 OR 急件)', ')緊急', '(緊急 AND )',
+            'AND 緊急', 'OR 緊急', '(OR 緊急)', '緊急 AND', '緊急 OR', 'NOT',
+            '緊急 AND NOT', '緊急 AND OR 回電', '緊急 NOT 測試', '緊急 (回電 OR 來電)',
+            '(緊急 OR 急件) 回電', '(緊急)(回電)', '（緊急 OR 急件） AND 回電',
+            '"緊急', '""', '"   "', '"緊急"回電',
+        ]
+        for bad in invalid_expressions:
+            with self.subTest(expression=bad):
+                with self.assertRaises(ValueError):
+                    reminder_config.call_policy({'call_mode': 'off', 'keywords_enabled': True, 'keywords': [bad]})
 
     def test_group_and_member_keywords_override_ai_with_independent_scan_intervals(self):
         member = {'call_mode': 'ai', 'keywords_enabled': True, 'keywords': ['專屬'], 'poll_seconds': 3600}
@@ -675,7 +738,7 @@ class TestReminders(unittest.TestCase):
         self.now = dt.datetime(2026, 12, 11, 6, 59, 59).timestamp()
         self.enable_ai(
             groups=['測試群組'], delay_seconds=10, group_prompts={'測試群組': '群組規則'},
-            sender_policies={'指定人員': {'unread': True, 'ai': False}},
+            sender_policies={'指定人員': {'call_mode': 'immediate'}},
             group_policies={'測試群組': {
                 'call_mode': 'off', 'delay_seconds': 12,
                 'members': {'指定人員': {'call_mode': 'ai', 'prompt': '群內特別規則', 'delay_seconds': 10}},
@@ -722,7 +785,7 @@ class TestReminders(unittest.TestCase):
 
     def test_ai_rule_waits_for_global_permission_without_unread_only_fallback(self):
         self.reminders.change(self.settings | {'groups': ['測試群組'], 'group_policies': {'測試群組': {
-            'unread': True, 'ai': True,
+            'call_mode': 'ai',
         }}})
         self.now += 1
         events = self.event(self.now, conversation='測試群組')
@@ -745,43 +808,84 @@ class TestReminders(unittest.TestCase):
         self.assertFalse(self.reminders.pending or self.reminders.seen or self.reminders.reviews)
         self.assertFalse(self.reminders.snapshot()['key_unlocked'])
 
-    def test_legacy_prompt_is_upgraded_but_custom_prompt_is_preserved(self):
-        legacy = {k: v for k, v in self.settings.items() if k not in ('groups', 'sender_prompts', 'group_prompts')}
-        for old, expected in [(reminder_config.LEGACY_AI_RULE, '本機預設'), ('自訂規則', '自訂規則')]:
-            self.path.write_text(json.dumps(legacy | {'ai_rule': old}))
-            settings = reminder_config.load(self.path, legacy_rule='本機預設')
-            self.assertEqual(settings['ai_rule'], expected)
-            self.assertEqual(settings['senders'], ['指定人員'])
-            self.assertEqual(settings['groups'], [])
-
-    def test_legacy_modes_migrate_once_at_every_scope(self):
-        unread = {'unread': True, 'ai': False}
-        reviewed = {'unread': True, 'ai': True}
-        muted = {'unread': False, 'ai': False}
-        group = reviewed | {
-            'members': {'指定人員': muted},
-            'schedule': unread | {'start': '23:00', 'end': '07:00', 'members': {
-                '指定人員': reviewed | {'immediate': True, 'prompt': '群內規則'}}},
+    def test_incompatible_or_legacy_settings_pause_safely_without_crashing_or_misdialing(self):
+        unversioned = {k: v for k, v in self.settings.items() if k != 'format_version'} | {
+            'sender_policies': {'指定人員': {'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['NOT 測試']}},
         }
-        old = self.settings | {'sender_policies': {'指定人員': unread},
-                               'groups': ['測試群組'], 'group_policies': {'測試群組': group}}
-        legacy_path = self.path.with_name('legacy.json')
-        legacy_path.write_text(json.dumps(old))
-        loaded, _, needs_save = reminder_config.load_for_startup(legacy_path)
-        self.assertTrue(needs_save)
-        self.assertEqual(loaded['sender_policies']['指定人員'], {'call_mode': 'immediate'})
-        daily = loaded['group_policies']['測試群組']
-        self.assertEqual(daily['call_mode'], 'ai')
-        self.assertEqual(daily['members']['指定人員']['call_mode'], 'off')
-        self.assertEqual(daily['schedule']['call_mode'], 'immediate')
-        self.assertEqual(daily['schedule']['members']['指定人員'], {'call_mode': 'immediate', 'prompt': '群內規則'})
-        migrated = Reminders(legacy_path, self.phone, self.vault)
-        self.addCleanup(migrated.close)
-        migrated.change(loaded)
-        saved = json.loads(legacy_path.read_text())
-        self.assertEqual(saved, loaded)
-        self.assertNotIn('"unread"', json.dumps(saved))
-        self.assertFalse(reminder_config.load_for_startup(legacy_path)[2])
+        bad_keyword = self.settings | {
+            'sender_policies': {'指定人員': {'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['進度 (1)']}},
+        }
+        legacy_mode = self.settings | {'sender_policies': {'指定人員': {'unread': True, 'ai': False}}}
+        future_version = self.settings | {'format_version': 99}
+        for label, payload in [
+            ('unversioned', json.dumps(unversioned)),
+            ('bad_keyword', json.dumps(bad_keyword)),
+            ('legacy_mode', json.dumps(legacy_mode)),
+            ('future_version', json.dumps(future_version)),
+            ('broken_json', '{invalid json'),
+        ]:
+            with self.subTest(case=label):
+                test_path = self.path.with_name(f'{label}.json')
+                test_path.write_text(payload, encoding='utf-8')
+                guard = Reminders(test_path, self.phone, self.vault, wall=lambda: self.now, clock=lambda: self.now)
+                self.addCleanup(guard.close)
+                snap = guard.snapshot()
+                self.assertFalse(snap['enabled'])
+                self.assertEqual(snap['result'], 'incompatible_settings')
+                self.assertTrue(snap['incompatible_warning'])
+                self.phone.call.reset_mock()
+                guard.tick(self.event(self.now, body='一般訊息'))
+                self.phone.call.assert_not_called()
+                self.assertEqual(test_path.read_text(encoding='utf-8'), payload)
+                guard.reset()
+                after = guard.snapshot()
+                self.assertIsNone(after['incompatible_warning'])
+                self.assertEqual(after['result'], 'off')
+                self.assertEqual(reminder_config.load(test_path), reminder_config.DEFAULTS)
+
+    def test_named_profiles_save_load_delete_and_report_incompatibility_upfront(self):
+        work = self.settings | {'phone_name': '值班手機', 'senders': ['值班主管'],
+                                'sender_policies': {'值班主管': {'call_mode': 'immediate'}}}
+        vacation = self.settings | {'enabled': False, 'phone_name': '休假手機', 'senders': ['直屬長官'],
+                                    'sender_policies': {'直屬長官': {'call_mode': 'off', 'keywords_enabled': True,
+                                                                 'keywords': ['緊急 AND NOT 測試']}}}
+        self.assertEqual(self.reminders.save_profile('平日值班', work), '平日值班')
+        self.assertEqual(self.reminders.save_profile('休假模式', vacation), '休假模式')
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            self.reminders.save_profile('平日值班', work, overwrite=False)
+        self.reminders.save_profile('平日值班', work | {'poll_seconds': 9}, overwrite=True)
+
+        profiles_dir = reminder_config.profiles_directory(self.path)
+        (profiles_dir / '舊版匯入.json').write_text(
+            json.dumps({k: v for k, v in work.items() if k != 'format_version'}), encoding='utf-8')
+        (profiles_dir / '語法損毀.json').write_text(
+            json.dumps(work | {'sender_policies': {'值班主管': {
+                'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['(未關閉']}}}), encoding='utf-8')
+
+        listed = {item['name']: item for item in self.reminders.list_profiles()}
+        self.assertEqual(set(listed), {'平日值班', '休假模式', '舊版匯入', '語法損毀'})
+        self.assertTrue(listed['平日值班']['compatible'])
+        self.assertTrue(listed['休假模式']['compatible'])
+        self.assertFalse(listed['舊版匯入']['compatible'])
+        self.assertIn('舊版設定檔', listed['舊版匯入']['reason'])
+        self.assertFalse(listed['語法損毀']['compatible'])
+        self.assertIn('半形括號', listed['語法損毀']['reason'])
+
+        with self.assertRaisesRegex(ValueError, '不相容'):
+            self.reminders.apply_profile('舊版匯入')
+        self.reminders.apply_profile('平日值班')
+        self.assertEqual(self.reminders.settings['phone_name'], '值班手機')
+        self.assertEqual(self.reminders.settings['poll_seconds'], 9)
+        self.reminders.apply_profile('休假模式')
+        self.assertEqual(self.reminders.settings['phone_name'], '休假手機')
+        self.assertFalse(self.reminders.settings['enabled'])
+
+        self.reminders.delete_profile('舊版匯入')
+        self.assertNotIn('舊版匯入', {item['name'] for item in self.reminders.list_profiles()})
+        for bad_name in ('', '   ', '../escape', 'a/b', 'a\\b', '.hidden', 'a..b', 'x' * 61):
+            with self.subTest(name=bad_name):
+                with self.assertRaises(ValueError):
+                    self.reminders.save_profile(bad_name, work)
 
     def test_turning_off_global_ai_never_changes_saved_ai_mode_to_immediate(self):
         self.enable_ai()

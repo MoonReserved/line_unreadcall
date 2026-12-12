@@ -138,7 +138,7 @@ class TestReview(unittest.TestCase):
                               vault, default_prompt_file=default)
         self.addCleanup(reminders.close)
         route = '/api/v1/reminders/settings'
-        data = {'ai_enabled': False, 'delay_seconds': 45, 'cooldown_seconds': 90, 'poll_seconds': 3600,
+        data = {'format_version': 2, 'ai_enabled': False, 'delay_seconds': 45, 'cooldown_seconds': 90, 'poll_seconds': 3600,
                 'senders': ['假設個人'], 'groups': ['假設群組'],
                 'sender_prompts': {'假設個人': '個' * 3000}, 'group_prompts': {'假設群組': '群' * 3000},
                 'sender_policies': {'假設個人': {'call_mode': 'immediate',
@@ -147,16 +147,23 @@ class TestReview(unittest.TestCase):
                 'group_policies': {'假設群組': {
                     'group_enabled': False, 'members_enabled': True,
                     'call_mode': 'immediate',
-                    'keywords_enabled': True, 'keywords': ['全組', '請回電'],
+                    'keywords_enabled': True, 'keywords': ['(全組 OR 緊急) AND 請回電', '請支援'],
                     'delay_seconds': 20, 'poll_seconds': 60,
                     'members': {'假設個人': {'call_mode': 'ai', 'prompt': '個別群內提示詞', 'poll_seconds': 3600,
-                                         'keywords_enabled': True, 'keywords': ['個別']}},
+                                         'keywords_enabled': True, 'keywords': ['個別 AND NOT 測試']}},
                     'schedule': {'group_enabled': True, 'members_enabled': False, 'call_mode': 'off',
                                  'keywords_enabled': True, 'keywords': ['夜間'],
                                  'start': '23:00', 'end': '07:00', 'members': {}},
                 }}}
         self.assertEqual(self.request(route, reminders=reminders)[0], 403)
         self.assertEqual(self.request(route + '/preview', 'POST', data={}, reminders=reminders)[0], 403)
+        self.assertEqual(self.request(route + '/reset', 'POST', data={}, reminders=reminders)[0], 403)
+        self.assertEqual(self.request('/api/v1/reminders/profiles', 'POST', data={}, reminders=reminders)[0], 403)
+        unversioned = {k: v for k, v in data.items() if k != 'format_version'}
+        bad_status, bad_preview = self.request(route + '/preview', 'POST', token='gui-test', data=unversioned,
+                                               reminders=reminders)
+        self.assertEqual(bad_status, 400)
+        self.assertIn('舊版設定檔', json.loads(bad_preview)['error'])
         status, preview = self.request(route + '/preview', 'POST', token='gui-test', data=data, reminders=reminders)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(preview)['groups'], data['groups'])
@@ -168,7 +175,8 @@ class TestReview(unittest.TestCase):
         self.assertEqual(result['default_rule'], '本機共用提示詞')
         self.assertEqual(result['settings'], reminder_config.load(path))
         self.assertEqual(json.loads(preview), result['settings'])
-        for invalid_words in ([], ['  '], [False], ['a\nb'], '緊急', ['x' * 101], ['x'] * 101):
+        for invalid_words in ([], ['  '], [False], ['a\nb'], '緊急', ['x' * 101], ['x'] * 101,
+                              ['(緊急 OR 急件'], ['緊急 AND'], ['緊急 NOT 測試'], ['（緊急 OR 急件） AND 回電']):
             rule = {'call_mode': 'ai', 'keywords_enabled': True, 'keywords': invalid_words}
             invalid = data | {'sender_policies': {'假設個人': rule}}
             self.assertEqual(self.request(route, 'POST', token='gui-test', data=invalid, reminders=reminders)[0], 400)
@@ -185,6 +193,30 @@ class TestReview(unittest.TestCase):
         data['group_policies']['假設群組']['schedule']['start'] = '24:00'
         self.assertEqual(self.request(route, 'POST', token='gui-test', data=data, reminders=reminders)[0], 400)
         self.assertEqual(reminder_config.load(path), result['settings'])
+
+        profiles_route = '/api/v1/reminders/profiles'
+        save_status, save_body = self.request(
+            profiles_route, 'POST', token='gui-test',
+            data={'action': 'save', 'name': '平日方案', 'settings': result['settings']}, reminders=reminders)
+        self.assertEqual(save_status, 200)
+        saved_payload = json.loads(save_body)
+        self.assertEqual(saved_payload['saved_profile'], '平日方案')
+        self.assertEqual(saved_payload['profiles'], [{'name': '平日方案', 'compatible': True, 'reason': ''}])
+
+        reset_status, reset_body = self.request(route + '/reset', 'POST', token='gui-test', data={}, reminders=reminders)
+        self.assertEqual(reset_status, 200)
+        self.assertEqual(json.loads(reset_body)['settings'], reminder_config.DEFAULTS)
+        self.assertEqual(reminder_config.load(path), reminder_config.DEFAULTS)
+
+        load_status, load_body = self.request(
+            profiles_route, 'POST', token='gui-test', data={'action': 'load', 'name': '平日方案'}, reminders=reminders)
+        self.assertEqual(load_status, 200)
+        self.assertEqual(json.loads(load_body)['settings'], result['settings'])
+
+        del_status, del_body = self.request(
+            profiles_route, 'POST', token='gui-test', data={'action': 'delete', 'name': '平日方案'}, reminders=reminders)
+        self.assertEqual(del_status, 200)
+        self.assertEqual(json.loads(del_body)['profiles'], [])
 
     def test_dial_diagnostics_requires_owner_token(self):
         phone = SimpleNamespace(status='starting', db=self.db.parent / 'missing.db', close=lambda: None)

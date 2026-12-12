@@ -6,6 +6,7 @@
 <header class="top"><div class="brand"><i aria-hidden="true">::</i>line_unreadcall</div><div id="capture" role="status"><span class="dot"></span><span id="captureText">連線中</span></div></header>
 <main>
 <nav aria-label="工作區"><button id="inboxTab" aria-current="page">通知收件匣</button><button id="reminderTab" hidden>電話提醒</button><button id="diagnosticsTab" hidden>撥號診斷</button><button id="apiTab">API 串接</button><button id="aboutTab">說明與授權</button></nav>
+<div id="compatBanner" class="key-banner" data-state="locked" hidden><span id="compatBannerText" role="alert"></span><button id="jumpToProfile" type="button">前往清空或切換設定</button></div>
 <div id="keyBanner" class="key-banner" hidden><span id="keyBannerText" role="status"></span><button id="jumpToKey" type="button">前往金鑰設定</button></div>
 <p id="error" role="alert" hidden></p>
 <form id="login" hidden><label for="tokenInput">本機 API 金鑰</label><div class="row"><input id="tokenInput" type="password" autocomplete="off" required><button class="solid">開啟收件匣</button></div><p>雙擊專案最外層的「一鍵啟動.command」進入管理頁。協作程式可使用「資料／憑證」內的唯讀金鑰。</p></form>
@@ -21,6 +22,30 @@
 <section id="reminder" hidden>
 <div class="heading"><h1>電話提醒</h1><span id="reminderState" class="status" role="status">正在讀取設定</span></div>
 <div class="apiGrid reminder-grid">
+<article id="profilePanel" class="settings-footer settings-form">
+  <h2>設定方案與一鍵清空</h2>
+  <p>可建立多組不同情境的設定方案（如平日值班、休假模式）並隨時載入切換；所有本機方案存放於 <code>設定／設定檔／</code>，已自動排除於 Git 與移機包之外。若偵測到舊版或格式不相容的設定，系統會提前提示並拒絕套用。</p>
+  <div class="profile-grid">
+    <div class="settings-form">
+      <label for="profileSelect">載入已存設定方案</label>
+      <div class="profile-row">
+        <select id="profileSelect"><option value="">（尚無已儲存的設定方案）</option></select>
+        <button type="button" class="solid" id="loadProfile" disabled>載入並套用</button>
+        <button type="button" class="outline" id="deleteProfile" disabled>刪除此方案</button>
+      </div>
+    </div>
+    <div class="settings-form">
+      <label for="profileName">建立或更新設定方案（儲存下方表單內容）</label>
+      <div class="profile-row">
+        <input id="profileName" type="text" maxlength="60" placeholder="輸入方案名稱，例如：平日值班、休假模式">
+        <button type="button" class="outline" id="saveProfile">另存為設定方案</button>
+        <button type="button" class="outline danger-outline" id="resetSettingsTop">一鍵清空設定</button>
+      </div>
+    </div>
+  </div>
+  <p id="profileCompatNotice" class="compat-notice" role="alert" hidden></p>
+  <p id="profileFeedback" role="status"></p>
+</article>
 <article><h2>LINE 和 Linphone</h2>
 <form id="reminderForm" class="settings-form">
   <label class="check"><input type="checkbox" id="reminderEnabled">開啟電話提醒</label>
@@ -40,7 +65,7 @@
   <p>填入手機 Linphone 的完整 SIP 位址。<button class="outline" id="dialHelp" type="button">檢查撥號環境</button></p>
   <section class="rule-section" aria-labelledby="scopeHeading">
     <h3 id="scopeHeading">指定對象和群組</h3>
-    <p>填寫收件匣中的完整名稱。開啟「關鍵字過濾」後，通知內文只要包含任一關鍵字，就直接撥號，該則不送 AI。未命中時依所選方式處理。</p>
+    <p>填寫收件匣中的完整名稱。開啟「關鍵字過濾」後，通知內文只要符合任一行關鍵字或布林條件，就直接撥號，該則不送 AI。未命中時依所選方式處理。</p>
     <p>只想在命中時接到電話，請選「不撥打」。想讓 AI 判斷其他訊息，請選「AI 審核判斷撥打」。選「接到就打」則每則都會觸發撥號。</p>
     <div class="rule-heading"><h4>指定人員</h4><button class="outline" id="addSender" type="button">新增人員</button></div>
     <div id="senderRules" class="rules"></div>
@@ -49,10 +74,20 @@
   </section>
   <template id="callMode">
     <label class="check keyword-toggle"><input type="checkbox" class="keywords-enabled">關鍵字過濾（命中直接撥號）</label>
-    <label class="keyword-list" hidden>每行一個關鍵字，英文不分大小寫
-      <textarea class="keywords" rows="3" placeholder="緊急&#10;請立即回電" spellcheck="false" required disabled></textarea>
-      <small>最多 100 個關鍵字，每個最多 100 字。</small>
-    </label>
+    <div class="keyword-list" hidden>
+      <label>關鍵字或布林條件（每行一條，英文不分大小寫）
+        <textarea class="keywords" rows="3" placeholder="緊急&#10;(車禍 OR 火災) AND 請支援&#10;重要 AND NOT 測試" spellcheck="false" required disabled></textarea>
+      </label>
+      <div class="keyword-help">
+        <p class="keyword-help-title">用法說明（支援單純關鍵字與布林邏輯）：</p>
+        <ul>
+          <li><b>直接輸入、不需加引號</b>：字詞或含空白片語直接填寫即可（如 <code>緊急</code>、<code>Apple Pay</code>），不需要自己加引號；比對通知內文時英文不分大小寫。</li>
+          <li><b>布林運算子</b>：可用 <code>AND</code>（同時包含）、<code>OR</code>（包含任一）、<code>NOT</code>（排除後方條件）。運算子不分大小寫，前後請留空白或緊鄰半形括號，例如 <code>緊急 AND 回電</code>、<code>重要 AND NOT 測試</code>。</li>
+          <li><b>半形括號內優先</b>：請用<b>半形括號</b> <code>( )</code> 指定優先順序（支援多層巢狀），例如 <code>(車禍 OR 火災) AND 請支援</code>、<code>緊急 AND NOT (測試 OR 演習)</code>；未加括號時依 <code>NOT</code> → <code>AND</code> → <code>OR</code> 順序計算。</li>
+          <li><b>多行規則</b>：每行代表一條獨立條件，<b>符合其中任一行就立即撥號</b>（若要排除字詞請寫在同一行，勿單獨換行寫 <code>NOT</code>）。最多 100 行，每行最多 100 字。</li>
+        </ul>
+      </div>
+    </div>
     <label><span class="mode-label">撥號方式</span>
       <select class="call-mode">
         <option value="off">不撥打</option>
@@ -171,10 +206,13 @@
 </div>
 <article class="settings-footer settings-form">
   <h2>提醒設定管理</h2>
-  <div><button class="solid" type="submit" form="reminderForm">儲存提醒設定</button></div>
+  <div class="settings-actions">
+    <button class="solid" type="submit" form="reminderForm">儲存提醒設定</button>
+    <button class="outline danger-outline" type="button" id="resetSettingsBottom">一鍵清空設定</button>
+  </div>
   <p id="settingsFeedback" role="status"></p>
-  <details><summary>搬移提醒設定</summary>
-    <p>匯出已儲存的規則、提示詞、單價及手機帳號。匯入後請核對撥打對象，再按「儲存提醒設定」。</p>
+  <details><summary>搬移提醒設定（匯出／匯入 JSON）</summary>
+    <p>匯出目前生效的規則、提示詞、單價及手機帳號。匯入外部 JSON 時會先檢查版本與語法相容性，不相容將提前提醒且不會覆蓋表單。</p>
     <button type="button" class="outline" id="exportRules">匯出設定 JSON</button>
     <label>匯入設定 JSON<input type="file" id="importRules" accept=".json,application/json"></label>
   </details>

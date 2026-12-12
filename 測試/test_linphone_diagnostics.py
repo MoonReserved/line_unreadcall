@@ -45,9 +45,10 @@ class TestLinphoneDiagnostics(unittest.TestCase):
         path = self.root / 'settings.json'
         for value, expected in [('', 'missing'), ('0912345678', 'invalid')]:
             with self.subTest(value=value):
-                raw = json.dumps({'enabled': True, 'phone_sip': value, 'groups': ['測試群組']})
+                raw = json.dumps({'format_version': 2, 'enabled': True, 'phone_sip': value, 'groups': ['測試群組']})
                 path.write_text(raw, encoding='utf-8')
-                settings, target, needs_save = reminder_config.load_for_startup(path)
+                settings, target, needs_save, incompatible = reminder_config.load_for_startup(path)
+                self.assertIsNone(incompatible)
                 self.assertEqual(target, expected)
                 self.assertEqual(settings['phone_sip'], '')
                 self.assertEqual(settings['groups'], ['測試群組'])
@@ -55,16 +56,28 @@ class TestLinphoneDiagnostics(unittest.TestCase):
                 self.assertTrue(needs_save)
                 self.assertEqual(path.read_text(encoding='utf-8'), raw)
 
-    def test_startup_checks_legacy_destination_before_migration(self):
+    def test_startup_checks_legacy_destination_before_migration_and_flags_incompatible_version(self):
         old = self.root / 'reminder_settings.json'
         new = self.root / '設定' / old.name
-        old.write_text(json.dumps({'phone_sip': 'sip:phone@example.org', 'senders': ['測試']}),
+        old.write_text(json.dumps({'format_version': 2, 'phone_sip': 'sip:phone@example.org', 'senders': ['測試']}),
                        encoding='utf-8')
         with (patch.object(dashboard, 'ROOT', self.root), patch.object(dashboard, 'SETTINGS_FILE', new),
               patch.object(dashboard, 'DEFAULT_PROMPT_FILE', self.root / 'default.txt'),
               patch.object(linphone_diagnostics.sys, 'platform', 'linux')):
             report = dashboard.startup_diagnostics(new, self.root / 'missing-linphone.db')
+        self.assertIsNone(report['incompatible_warning'])
         self.assertEqual(report['destination'], 'configured')
         self.assertEqual(report['database'], 'unavailable')
         self.assertTrue(report['has_rules'])
         self.assertFalse(new.exists())
+
+        old.write_text(json.dumps({'phone_sip': 'sip:phone@example.org', 'senders': ['舊版無版本標記']}),
+                       encoding='utf-8')
+        with (patch.object(dashboard, 'ROOT', self.root), patch.object(dashboard, 'SETTINGS_FILE', new),
+              patch.object(dashboard, 'DEFAULT_PROMPT_FILE', self.root / 'default.txt'),
+              patch.object(linphone_diagnostics.sys, 'platform', 'linux')):
+            legacy_report = dashboard.startup_diagnostics(new, self.root / 'missing-linphone.db')
+        self.assertIn('舊版設定檔', legacy_report['incompatible_warning'])
+        self.assertEqual(legacy_report['destination'], 'missing')
+        self.assertFalse(legacy_report['has_rules'])
+        self.assertTrue(any('不相容' in line for line in linphone_diagnostics.startup_lines(legacy_report)))

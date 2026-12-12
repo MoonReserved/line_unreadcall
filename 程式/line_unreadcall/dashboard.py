@@ -23,7 +23,7 @@ from . import review_api as review
 from .alerts import linphone_diagnostics, reminder_config
 from .alerts.keychain import Keychain, VaultError
 from .notifications.capture_notifications import prepare_archive, protect_inputs
-from .paths import (ARCHIVE_FILE, DEFAULT_PROMPT_FILE, LEGACY_PROMPT_FILE, LOCAL_API_TOKEN, ROOT,
+from .paths import (ARCHIVE_FILE, DEFAULT_PROMPT_FILE, LOCAL_API_TOKEN, ROOT,
                     SETTINGS_FILE, SOURCE_REPORT, WEB_DIR)
 from .notifications.iphone_notifications import DEFAULT_MIRROR
 from .notifications.line_watch import DEFAULT_DB
@@ -72,9 +72,9 @@ def startup_diagnostics(settings_path, linphone_db):
     if (not settings_path.exists() and settings_path.resolve() == (ROOT / SETTINGS_FILE).resolve()
             and legacy.is_file()):
         settings_path = legacy
-    legacy_rule = reminder_config.read_default_rule(ROOT / LEGACY_PROMPT_FILE, '')
-    settings, destination, _ = reminder_config.load_for_startup(settings_path, legacy_rule)
-    return linphone_diagnostics.inspect(destination, bool(settings['senders'] or settings['groups']), linphone_db)
+    settings, destination, _, incompatible = reminder_config.load_for_startup(settings_path)
+    return linphone_diagnostics.inspect(destination, bool(settings['senders'] or settings['groups']),
+                                        linphone_db) | {'incompatible_warning': incompatible}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,7 +126,12 @@ class Handler(BaseHTTPRequestHandler):
         reminders = getattr(self.server, 'reminders', None)
         if route.path.startswith('/api/v1/reminders/') and reminders is None:
             raise review.APIError(403, '唯讀模式無法使用提醒設定')
-        settings_routes = ('/api/v1/reminders/settings', '/api/v1/reminders/settings/preview')
+        settings_routes = (
+            '/api/v1/reminders/settings',
+            '/api/v1/reminders/settings/preview',
+            '/api/v1/reminders/settings/reset',
+            '/api/v1/reminders/profiles',
+        )
         if self.command == 'POST':
             if route.path not in {*settings_routes, '/api/v1/reminders/key', '/api/v1/local-key'}:
                 raise review.APIError(405, '通知和審核資料僅供讀取')
@@ -146,9 +151,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {'token': self.server.api_key})
             try:
                 if route.path == '/api/v1/reminders/settings/preview':
-                    return self.reply(200, reminder_config.validate(data))
+                    return self.reply(200, reminder_config.validate_file(data))
                 if route_key == ('POST', '/api/v1/reminders/settings'):
                     reminders.change(data)
+                elif route_key == ('POST', '/api/v1/reminders/settings/reset'):
+                    if data:
+                        raise ValueError('清空設定不接受額外欄位')
+                    reminders.reset()
+                elif route_key == ('POST', '/api/v1/reminders/profiles'):
+                    action = data.get('action')
+                    if action == 'save':
+                        if set(data) - {'action', 'name', 'settings', 'overwrite'}:
+                            raise ValueError('有無法辨識的設定方案欄位')
+                        saved = reminders.save_profile(
+                            data.get('name'), data.get('settings'), overwrite=data.get('overwrite', False))
+                        return self.reply(200, reminders.owner_settings() | {'saved_profile': saved})
+                    if action == 'load':
+                        if set(data) != {'action', 'name'}:
+                            raise ValueError('載入設定方案請指定名稱')
+                        reminders.apply_profile(data.get('name'))
+                    elif action == 'delete':
+                        if set(data) != {'action', 'name'}:
+                            raise ValueError('刪除設定方案請指定名稱')
+                        reminders.delete_profile(data.get('name'))
+                    else:
+                        raise ValueError('未知的設定方案操作')
                 else:
                     if set(data) - {'action', 'key'}:
                         raise ValueError('有無法辨識的金鑰操作欄位')
@@ -260,7 +287,7 @@ def main():
                              ensure_ascii=False))
             ready = (report_state['status'] == 'active' and phone.status == 'ready'
                      and diagnostics['app']['status'] != 'missing' and diagnostics['destination'] == 'configured'
-                     and diagnostics['has_rules'])
+                     and diagnostics['has_rules'] and not diagnostics.get('incompatible_warning'))
             return 0 if ready else 1
         if not args.view_only:
             print('啟動檢查（在網頁的「撥號診斷」可重新檢查）', flush=True)
@@ -287,7 +314,7 @@ def main():
                           else MacNotifications(args.db, mirror, report))
                 reminders = server.reminders = Reminders(args.settings, Linphone(args.linphone_db), Keychain(),
                                                          default_prompt_file=ROOT / DEFAULT_PROMPT_FILE,
-                                                         legacy_prompt_file=ROOT / LEGACY_PROMPT_FILE, usage_file=usage_file)
+                                                         usage_file=usage_file)
                 worker = threading.Thread(target=supervise, daemon=True,
                                           args=(server.store, reader, stop, server.monitor, reminders))
                 worker.start()

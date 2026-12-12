@@ -96,29 +96,38 @@ class TestLocalBudget(unittest.TestCase):
     def test_default_rates_replace_unset_prices_without_overwriting_custom_rates(self):
         path = self.root / 'settings.json'
         for saved, expected, migrate in (
-            ({'input_price': 0, 'output_price': 0}, (0.10, 0.50), True),
-            ({'input_price': 0.30, 'output_price': 1.25}, (0.30, 1.25), False),
-            ({'ai_model': 'custom-model', 'input_price': 0, 'output_price': 0}, (0, 0), False),
-            ({'ai_model': 'custom-model'}, (0, 0), False),
+            ({'format_version': 2, 'input_price': 0, 'output_price': 0}, (0.10, 0.50), True),
+            ({'format_version': 2, 'input_price': 0.30, 'output_price': 1.25}, (0.30, 1.25), False),
+            ({'format_version': 2, 'ai_model': 'custom-model', 'input_price': 0, 'output_price': 0}, (0, 0), False),
+            ({'format_version': 2, 'ai_model': 'custom-model'}, (0, 0), False),
         ):
             with self.subTest(saved=saved):
                 path.write_text(json.dumps(saved))
-                settings, _, needs_save = reminder_config.load_for_startup(path)
+                settings, _, needs_save, incompatible = reminder_config.load_for_startup(path)
+                self.assertIsNone(incompatible)
                 self.assertEqual((settings['input_price'], settings['output_price']), expected)
                 self.assertEqual(needs_save, migrate)
         settings = reminder_config.validate({'monthly_budget': 1})
         self.assertEqual((settings['input_price'], settings['output_price']), (0.10, 0.50))
 
-    def test_saved_retired_defaults_use_luna_on_startup(self):
+    def test_retired_models_and_unversioned_files_are_flagged_as_incompatible(self):
         path = self.root / 'settings.json'
-        for original, expected in (('gpt-5-mini', 'gpt-6-luna'),
-                                   ('gpt-5-mini-2025-08-07', 'gpt-6-luna'),
-                                   ('gpt-6.1-terra', 'gpt-6.1-terra')):
-            with self.subTest(original=original):
-                path.write_text(json.dumps({'ai_enabled': True, 'ai_model': original}))
-                settings, _, needs_save = reminder_config.load_for_startup(path)
-                self.assertEqual(settings['ai_model'], expected)
-                self.assertIs(needs_save, original != expected)
+        for bad in (
+            {'format_version': 2, 'ai_enabled': True, 'ai_model': 'gpt-5-mini'},
+            {'format_version': 2, 'ai_enabled': True, 'ai_model': 'gpt-5-mini-2025-08-07'},
+            {'ai_enabled': True, 'ai_model': 'gpt-6-luna'},
+        ):
+            with self.subTest(bad=bad):
+                path.write_text(json.dumps(bad))
+                settings, _, needs_save, incompatible = reminder_config.load_for_startup(path)
+                self.assertIsNotNone(incompatible)
+                self.assertTrue(needs_save)
+                self.assertFalse(settings['enabled'])
+        path.write_text(json.dumps({'format_version': 2, 'ai_enabled': True, 'ai_model': 'gpt-6.1-terra'}))
+        settings, _, needs_save, incompatible = reminder_config.load_for_startup(path)
+        self.assertIsNone(incompatible)
+        self.assertFalse(needs_save)
+        self.assertEqual(settings['ai_model'], 'gpt-6.1-terra')
 
     def test_keychain_service_and_account_are_single_named_constants(self):
         from unittest.mock import Mock

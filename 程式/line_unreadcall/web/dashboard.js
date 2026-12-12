@@ -99,13 +99,14 @@ async function refresh() {
     alertUser(cap==='unavailable'?'通知來源暫時無法讀取。已儲存的通知仍可查閱。':(mirrorHint[s.capture.mirror] || ''));
     $('reminderTab').hidden=!s.owner;
     $('diagnosticsTab').hidden=!s.owner;
+    showCompatBanner(s.reminders);
     showKeyBanner(s.reminders);
     if (s.reminders) showReminderState(s.reminders);
     drawList(items.notifications);
     $('pages').hidden=offset===0&&!items.has_more;
     $('prev').disabled=offset===0;$('next').disabled=!items.has_more;
     $('page').textContent='第 '+(offset/size+1)+' 頁';
-  } catch(err) {if(seq===requestNumber){showKeyBanner();alertUser(err.message);$('captureText').textContent='尚未連線';$('capture').className='';}}
+  } catch(err) {if(seq===requestNumber){showCompatBanner();showKeyBanner();alertUser(err.message);$('captureText').textContent='尚未連線';$('capture').className='';}}
 }
 const tabs = ['inbox', 'reminder', 'diagnostics', 'api', 'about'];
 let enabledEdited = false;
@@ -133,6 +134,10 @@ $('jumpToKey').onclick=async()=>{
   await openReminder();
   $('keyPanel').scrollIntoView({block:'start'});
 };
+$('jumpToProfile').onclick=async()=>{
+  await openReminder();
+  $('profilePanel').scrollIntoView({block:'start'});
+};
 async function refreshDiagnostics() {
   $('recheckDial').disabled = true;
   $('dialCheckFeedback').textContent = '正在檢查本機設定。';
@@ -153,6 +158,7 @@ async function refreshDiagnostics() {
     const mandatory = result.media.mandatory === null ? '讀不到已儲存的設定'
       : result.media.mandatory ? '已開啟' : '未開啟';
     const items = [
+      ['目前提醒設定檔', result.incompatible_warning ? '不相容（已暫停提醒）：' + result.incompatible_warning : '格式相容'],
       ['Linphone 桌面版', result.app.version ? application + ' · ' + result.app.version : application],
       ['撥打對象', destination],
       ['通知觸發條件', result.has_rules ? '已指定 LINE 人員或群組' : '尚未指定 LINE 人員或群組'],
@@ -197,7 +203,7 @@ $('diagnosticsTab').onclick = openDiagnostics;
 $('dialHelp').onclick = openDiagnostics;
 $('recheckDial').onclick = refreshDiagnostics;
 const resultNames = {
-  off:'提醒已關閉', waiting:'等待新通知', countdown:'正在收集同一對象或群組的通知',
+  off:'提醒已關閉', incompatible_settings:'設定檔不相容，已暫停提醒', waiting:'等待新通知', countdown:'正在收集同一對象或群組的通知',
   batch_expired:'已超過這批通知的送審時間', dialed:'已交給 Linphone 撥號',
   dialing:'正在進行 SRTP 通話', call_answered:'已接通 SRTP 通話', call_no_answer:'有響鈴，未接聽',
   call_rejected:'Linphone 拒絕通話（SIP 488）', call_cancelled:'已取消撥號',
@@ -255,12 +261,155 @@ function appendCallMode(container, policy) {
   };
   toggle.onchange();
 }
+function tokenizeKeyword(expression) {
+  const s = expression.trim();
+  const tokens = [];
+  let termStart = null, termEnd = null;
+  const flushTerm = () => {
+    if (termStart !== null) {
+      tokens.push(['TERM', s.slice(termStart, termEnd), false]);
+      termStart = termEnd = null;
+    }
+  };
+  for (let i = 0; i < s.length;) {
+    const ch = s[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+    } else if (ch === '(') {
+      flushTerm();
+      tokens.push(['LPAREN', '(', false]);
+      i += 1;
+    } else if (ch === ')') {
+      flushTerm();
+      tokens.push(['RPAREN', ')', false]);
+      i += 1;
+    } else if (ch === '"' && termStart === null) {
+      const end = s.indexOf('"', i + 1);
+      if (end === -1) throw new Error('引號未成對關閉；關鍵字直接輸入即可，不需加引號');
+      if (end + 1 < s.length && !/\s/.test(s[end + 1]) && s[end + 1] !== '(' && s[end + 1] !== ')') {
+        throw new Error('引號後方請留空白或接半形括號；一般關鍵字不需加引號');
+      }
+      const inner = s.slice(i + 1, end);
+      if (!inner.trim()) throw new Error('引號內的關鍵字不可為空白；一般關鍵字不需加引號');
+      tokens.push(['TERM', inner, true]);
+      i = end + 1;
+    } else {
+      let j = i;
+      while (j < s.length && !/\s/.test(s[j]) && s[j] !== '(' && s[j] !== ')') j += 1;
+      const word = s.slice(i, j);
+      const upper = word.toUpperCase();
+      if (upper === 'AND' || upper === 'OR' || upper === 'NOT') {
+        flushTerm();
+        tokens.push([upper, upper, false]);
+      } else {
+        if (termStart === null) termStart = i;
+        termEnd = j;
+      }
+      i = j;
+    }
+  }
+  flushTerm();
+  return tokens;
+}
+function unexpectedKeywordToken(kind) {
+  if (kind === 'NOT') return 'NOT 前方請加上 AND（例如：緊急 AND NOT 測試）';
+  if (kind === 'LPAREN') return '括號前方請加上 AND 或 OR';
+  return '兩個條件之間請加上 AND 或 OR';
+}
+function validateKeywordExpression(expression) {
+  const snippet = expression.trim();
+  if ([...snippet].length > 100) throw new Error(`每行關鍵字條件須為 1 至 100 個字（「${snippet.slice(0, 20)}…」過長）`);
+  try {
+    const tokens = tokenizeKeyword(snippet);
+    if (!tokens.length) throw new Error('關鍵字不可為空白');
+    if (tokens.length > 1) {
+      for (const [kind, value, quoted] of tokens) {
+        if (kind === 'TERM' && !quoted) {
+          const openFull = (value.match(/（/g) || []).length;
+          const closeFull = (value.match(/）/g) || []).length;
+          if (openFull !== closeFull) throw new Error('優先順序請使用半形括號 ( )，勿使用全形括號（ ）');
+        }
+      }
+    }
+    let pos = 0;
+    const peek = () => (pos < tokens.length ? tokens[pos] : null);
+    const parseOr = () => {
+      parseAnd();
+      while (peek()?.[0] === 'OR') { pos += 1; parseAnd(); }
+    };
+    const parseAnd = () => {
+      parseNot();
+      while (peek()?.[0] === 'AND') { pos += 1; parseNot(); }
+    };
+    const parseNot = () => {
+      if (peek()?.[0] === 'NOT') { pos += 1; parseNot(); return; }
+      parsePrimary();
+    };
+    const parsePrimary = () => {
+      const tok = peek();
+      if (!tok) {
+        const prev = tokens[pos - 1][0];
+        if (prev === 'LPAREN') throw new Error('半形括號未成對關閉，請補上 )');
+        if (prev === 'NOT') throw new Error('NOT 後方請填寫要排除的關鍵字或括號條件');
+        throw new Error(`${prev} 後方請填寫關鍵字或括號條件`);
+      }
+      const [kind] = tok;
+      if (kind === 'LPAREN') {
+        pos += 1;
+        if (peek()?.[0] === 'RPAREN') throw new Error('半形括號 ( ) 內請填寫關鍵字條件');
+        parseOr();
+        const closing = peek();
+        if (!closing) throw new Error('半形括號未成對關閉，請補上 )');
+        if (closing[0] !== 'RPAREN') throw new Error(unexpectedKeywordToken(closing[0]));
+        pos += 1;
+        return;
+      }
+      if (kind === 'TERM') { pos += 1; return; }
+      if (kind === 'RPAREN') {
+        if (pos === 0) throw new Error('半形括號未成對，開頭不可為 )');
+        throw new Error(`${tokens[pos - 1][0]} 後方請填寫關鍵字，不可直接接 )`);
+      }
+      if (pos === 0 || tokens[pos - 1][0] === 'LPAREN') throw new Error(`條件開頭不可為 ${kind}`);
+      throw new Error(`${tokens[pos - 1][0]} 後方不可直接接 ${kind}，請填寫關鍵字`);
+    };
+    parseOr();
+    if (pos < tokens.length) {
+      const nextKind = tokens[pos][0];
+      if (nextKind === 'RPAREN') throw new Error('半形括號未成對，有多餘的 )');
+      throw new Error(unexpectedKeywordToken(nextKind));
+    }
+  } catch (err) {
+    throw new Error(`關鍵字條件「${snippet}」語法錯誤：${err.message}`);
+  }
+}
+function focusField(field) {
+  let details = field.closest('details:not([open])');
+  while (details) {
+    details.open = true;
+    details = details.parentElement.closest('details:not([open])');
+  }
+  if (!field.disabled && !field.closest('[hidden]')) field.focus();
+}
 function readCallMode(container) {
   const mode = {call_mode:container.querySelector('.call-mode').value};
   const toggle = container.querySelector('.keywords-enabled');
-  const keywords = container.querySelector('.keywords').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const wordsInput = container.querySelector('.keywords');
+  const keywords = Array.from(new Set(wordsInput.value.split('\n').map(s => s.trim()).filter(Boolean)));
   if (toggle.checked && !keywords.length && !toggle.matches(':disabled')) {
-    throw new Error('開啟關鍵字過濾時，請至少輸入一個關鍵字。');
+    focusField(wordsInput);
+    throw new Error('開啟關鍵字過濾時，請至少輸入一個關鍵字或布林條件。');
+  }
+  if (keywords.length > 100) {
+    focusField(wordsInput);
+    throw new Error('關鍵字條件最多 100 行。');
+  }
+  for (const line of keywords) {
+    try {
+      validateKeywordExpression(line);
+    } catch (err) {
+      focusField(wordsInput);
+      throw err;
+    }
   }
   return keywords.length ? {...mode, keywords_enabled:toggle.checked, keywords} : mode;
 }
@@ -413,9 +562,88 @@ function fillPreferences(s) {
   $('inputPrice').value=s.input_price;
   $('outputPrice').value=s.output_price;
 }
-function fillSettings(result) {
+const SETTINGS_FORMAT_VERSION = 2;
+let currentProfiles = [];
+function collectFormSettings() {
+  if (!$('reminderForm').reportValidity()) {
+    throw new Error('請先修正表單中標示的欄位。');
+  }
+  const [senders, sender_prompts, sender_policies] = readRules('senderRules');
+  const [groups, group_prompts, group_policies] = readRules('groupRules');
+  return {
+    format_version:SETTINGS_FORMAT_VERSION,
+    enabled:$('reminderEnabled').checked, senders, sender_prompts, sender_policies,
+    groups, group_prompts, group_policies,
+    phone_name:$('phoneName').value, desktop_sip:$('desktopSip').value, phone_sip:$('phoneSip').value,
+    delay_seconds:Number($('callDelay').value),
+    cooldown_seconds:Number($('callCooldown').value),
+    ai_enabled:$('aiEnabled').checked,
+    ai_model:$('aiModel').value, ai_rule:$('aiRule').value, poll_seconds:Number($('pollSeconds').value),
+    monthly_budget:Number($('monthlyBudget').value), input_price:Number($('inputPrice').value),
+    output_price:Number($('outputPrice').value),
+  };
+}
+function showCompatBanner(state) {
+  const banner = $('compatBanner');
+  const warning = state?.incompatible_warning;
+  banner.hidden = !warning;
+  if (!warning) return;
+  const message = '目前磁碟上的提醒設定檔與新版不相容（' + warning + '），程式已先暫停電話提醒以避免誤撥。請按「一鍵清空設定」或載入相容方案。';
+  if ($('compatBannerText').textContent !== message) $('compatBannerText').textContent = message;
+}
+function updateProfileSelectionUI() {
+  const select = $('profileSelect');
+  const chosen = currentProfiles.find(item => item.name === select.value);
+  const incompatibleCount = currentProfiles.filter(item => !item.compatible).length;
+  const notice = $('profileCompatNotice');
+  $('loadProfile').disabled = !chosen || !chosen.compatible;
+  $('deleteProfile').disabled = !chosen;
+  if (chosen && !chosen.compatible) {
+    notice.textContent = `設定方案「${chosen.name}」與目前版本不相容：${chosen.reason}。已停用載入，請刪除此舊方案或重新建立。`;
+    notice.hidden = false;
+  } else if (incompatibleCount > 0) {
+    notice.textContent = `提前提醒：偵測到 ${incompatibleCount} 個不相容的設定方案（已在選單標示「不相容」），選取後可查看詳細原因或刪除。`;
+    notice.hidden = false;
+  } else {
+    notice.textContent = '';
+    notice.hidden = true;
+  }
+  if (chosen && chosen.compatible) {
+    $('profileName').value = chosen.name;
+  }
+}
+function fillProfiles(profiles=[], selectedName='') {
+  currentProfiles = Array.isArray(profiles) ? profiles : [];
+  const select = $('profileSelect');
+  select.replaceChildren();
+  if (!currentProfiles.length) {
+    select.append(node('option', '（尚無已儲存的設定方案）'));
+    select.firstElementChild.value = '';
+    select.disabled = true;
+    updateProfileSelectionUI();
+    return;
+  }
+  select.disabled = false;
+  const placeholder = node('option', '— 請選擇要載入的設定方案 —');
+  placeholder.value = '';
+  select.append(placeholder);
+  for (const item of currentProfiles) {
+    const opt = node('option', item.compatible ? item.name : `${item.name}（不相容）`);
+    opt.value = item.name;
+    select.append(opt);
+  }
+  if (selectedName && currentProfiles.some(item => item.name === selectedName)) {
+    select.value = selectedName;
+  } else {
+    select.value = '';
+  }
+  updateProfileSelectionUI();
+}
+function fillSettings(result, selectedProfile='') {
   fillPreferences(result.settings);
   $('defaultPromptPreview').textContent=result.default_rule;
+  fillProfiles(result.profiles, selectedProfile || $('profileSelect').value);
+  showCompatBanner(result);
   showKeyState(result);
   showReminderState(result);
 }
@@ -466,30 +694,107 @@ $('reminder').addEventListener('invalid', e=>{
   const label=field.labels?.[0]?.textContent.trim();
   $('settingsFeedback').textContent=label ? `請檢查「${label}」。${field.validationMessage}` : field.validationMessage;
 }, true);
+$('profileSelect').onchange = () => {
+  $('profileFeedback').textContent = '';
+  updateProfileSelectionUI();
+};
+$('saveProfile').onclick = async () => {
+  const name = $('profileName').value.trim();
+  if (!name) {
+    $('profileName').focus();
+    $('profileFeedback').textContent = '請先輸入設定方案名稱（例如：平日值班、休假模式）。';
+    return;
+  }
+  const exists = currentProfiles.some(item => item.name === name);
+  if (exists && !confirm(`設定方案「${name}」已存在，確定要覆蓋它嗎？`)) return;
+  $('saveProfile').disabled = true;
+  $('profileFeedback').textContent = '正在儲存設定方案…';
+  try {
+    const settings = collectFormSettings();
+    const result = await api('reminders/profiles', 'POST', {action:'save', name, settings, overwrite:exists});
+    ++requestNumber;
+    fillProfiles(result.profiles, result.saved_profile || name);
+    $('profileFeedback').textContent = `已另存設定方案「${result.saved_profile || name}」。若要立即作為目前生效設定，請按「載入並套用」或底部的「儲存提醒設定」。`;
+  } catch (error) {
+    $('profileFeedback').textContent = error.message;
+    $('settingsFeedback').textContent = error.message;
+  } finally {
+    $('saveProfile').disabled = false;
+  }
+};
+$('loadProfile').onclick = async () => {
+  const name = $('profileSelect').value;
+  const chosen = currentProfiles.find(item => item.name === name);
+  if (!chosen) return;
+  if (!chosen.compatible) {
+    updateProfileSelectionUI();
+    return;
+  }
+  $('loadProfile').disabled = true;
+  $('profileFeedback').textContent = `正在載入並套用「${name}」…`;
+  try {
+    const result = await api('reminders/profiles', 'POST', {action:'load', name});
+    ++requestNumber;
+    fillSettings(result, name);
+    const msg = `已載入並套用設定方案「${name}」。`;
+    $('profileFeedback').textContent = msg;
+    $('settingsFeedback').textContent = msg;
+  } catch (error) {
+    $('profileFeedback').textContent = error.message;
+    $('settingsFeedback').textContent = error.message;
+  } finally {
+    updateProfileSelectionUI();
+  }
+};
+$('deleteProfile').onclick = async () => {
+  const name = $('profileSelect').value;
+  if (!name || !confirm(`確定要刪除設定方案「${name}」嗎？（目前生效中的提醒設定不會受影響。）`)) return;
+  $('deleteProfile').disabled = true;
+  try {
+    const result = await api('reminders/profiles', 'POST', {action:'delete', name});
+    ++requestNumber;
+    if ($('profileName').value.trim() === name) $('profileName').value = '';
+    fillProfiles(result.profiles, '');
+    $('profileFeedback').textContent = `已刪除設定方案「${name}」。`;
+  } catch (error) {
+    $('profileFeedback').textContent = error.message;
+  } finally {
+    updateProfileSelectionUI();
+  }
+};
+async function resetCurrentSettings() {
+  if (!confirm('確定要一鍵清空目前的提醒設定並恢復為預設值嗎？\n（電話提醒將立即關閉；已另存的設定方案與鑰匙圈金鑰不會被刪除。）')) return;
+  $('resetSettingsTop').disabled = $('resetSettingsBottom').disabled = true;
+  $('settingsFeedback').textContent = $('profileFeedback').textContent = '正在清空目前設定…';
+  try {
+    const result = await api('reminders/settings/reset', 'POST', {});
+    ++requestNumber;
+    fillSettings(result, '');
+    const msg = '已清空目前提醒設定並恢復為預設值。';
+    $('settingsFeedback').textContent = msg;
+    $('profileFeedback').textContent = msg;
+  } catch (error) {
+    $('settingsFeedback').textContent = error.message;
+    $('profileFeedback').textContent = error.message;
+  } finally {
+    $('resetSettingsTop').disabled = $('resetSettingsBottom').disabled = false;
+  }
+}
+$('resetSettingsTop').onclick = resetCurrentSettings;
+$('resetSettingsBottom').onclick = resetCurrentSettings;
 $('reminderForm').onsubmit=async e=>{
   e.preventDefault();
   const button=e.submitter;
-  button.disabled=true;
+  if (button) button.disabled=true;
   $('settingsFeedback').textContent='正在儲存提醒設定。';
   try {
-    const [senders, sender_prompts, sender_policies] = readRules('senderRules');
-    const [groups, group_prompts, group_policies] = readRules('groupRules');
-    const data={
-      enabled:$('reminderEnabled').checked, senders, sender_prompts, sender_policies,
-      groups, group_prompts, group_policies,
-      phone_name:$('phoneName').value, desktop_sip:$('desktopSip').value, phone_sip:$('phoneSip').value, delay_seconds:Number($('callDelay').value),
-      cooldown_seconds:Number($('callCooldown').value),
-      ai_enabled:$('aiEnabled').checked,
-      ai_model:$('aiModel').value, ai_rule:$('aiRule').value, poll_seconds:Number($('pollSeconds').value),
-      monthly_budget:Number($('monthlyBudget').value), input_price:Number($('inputPrice').value),
-      output_price:Number($('outputPrice').value),
-    };
+    const data = collectFormSettings();
     const result=await api('reminders/settings','POST',data);
     ++requestNumber;
     fillSettings(result);
     $('settingsFeedback').textContent='已儲存設定。';
   } catch (error) { $('settingsFeedback').textContent=error.message; }
-  finally { button.disabled=false; }
+  finally { if (button) button.disabled=false; }
 };
 $('exportRules').onclick = async () => {
   try {
@@ -508,11 +813,21 @@ $('importRules').onchange = async e => {
   if (!file) return;
   try {
     if (file.size > 1048576) throw new Error('設定檔超過 1 MiB。');
-    const validated = await api('reminders/settings/preview','POST',JSON.parse(await file.text()));
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      throw new Error('匯入檔案不相容：不是有效的 JSON 格式。');
+    }
+    const validated = await api('reminders/settings/preview','POST',parsed);
     fillPreferences(validated);
     enabledEdited = true;
-    $('settingsFeedback').textContent='已載入預覽。核對電話提醒開關與手機帳號後，按「儲存提醒設定」套用。';
-  } catch (error) { $('settingsFeedback').textContent=error.message; }
+    $('settingsFeedback').textContent='檔案相容，已載入預覽。核對電話提醒開關與手機帳號後，按「儲存提醒設定」套用（也可另存為設定方案）。';
+  } catch (error) {
+    const msg = error.message.startsWith('匯入檔案不相容') ? error.message : `匯入檔案不相容：${error.message}（未套用任何變更）`;
+    $('settingsFeedback').textContent = msg;
+    $('profileFeedback').textContent = msg;
+  }
   finally { e.target.value=''; }
 };
 async function manageKey(action) {

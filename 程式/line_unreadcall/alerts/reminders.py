@@ -14,6 +14,7 @@ from functools import partial
 
 from . import ai_review, linphone_diagnostics, reminder_config
 from .keychain import VaultError
+from .keyword_logic import matches_any
 from .linphone_adapter import COMMANDS
 from .usage import BudgetExceeded, UsageLedger
 from ..notifications.notification_source import timestamp
@@ -60,7 +61,7 @@ def may_notify(policy, settings):
 
 
 def keyword_match(body, policy):
-    return policy.get('keywords_enabled', False) and any(word.casefold() in body for word in policy['keywords'])
+    return policy.get('keywords_enabled', False) and matches_any(body, policy['keywords'])
 
 
 def event_policy(route, event, settings, sent_at):
@@ -112,7 +113,7 @@ def enabled_poll_intervals(settings):
 
 
 class Reminders:
-    def __init__(self, config, phone, vault, *, default_prompt_file=None, legacy_prompt_file=None, wall=time.time,
+    def __init__(self, config, phone, vault, *, default_prompt_file=None, wall=time.time,
                  clock=time.monotonic, judge=None, usage_file=None):
         self.config, self.phone, self.vault = config, phone, vault
         self.wall, self.clock = wall, clock
@@ -121,8 +122,8 @@ class Reminders:
         self.review_slots = threading.BoundedSemaphore(16)
         self.default_rule = (reminder_config.read_default_rule(default_prompt_file)
                              if default_prompt_file else reminder_config.DEFAULT_AI_RULE)
-        legacy_rule = reminder_config.read_default_rule(legacy_prompt_file, '') if legacy_prompt_file else ''
-        self.settings, self.destination, self.settings_needs_save = reminder_config.load_for_startup(config, legacy_rule)
+        (self.settings, self.destination, self.settings_needs_save,
+         self.incompatible_warning) = reminder_config.load_for_startup(config)
         self.lock = threading.RLock()
         self.key_lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='AI 審核')
@@ -136,7 +137,10 @@ class Reminders:
         self.last_call = float('-inf')
         self.cooldowns = deque()
         self.last_dial = None
-        self.status = 'waiting' if self.settings['enabled'] else 'off'
+        if self.incompatible_warning:
+            self.status = 'incompatible_settings'
+        else:
+            self.status = 'waiting' if self.settings['enabled'] else 'off'
 
     def close(self):
         with self.lock:
@@ -157,12 +161,14 @@ class Reminders:
                     'control': self.phone.status, 'control_reply': self.phone.reply_status,
                     'key_supported': self.vault.available,
                     'key_unlocked': self.secret is not None, 'ai_enabled': self.settings['ai_enabled'],
-                    'enabled': self.settings['enabled']}
+                    'enabled': self.settings['enabled'],
+                    'incompatible_warning': self.incompatible_warning}
 
     def owner_settings(self):
         result = self.snapshot()
         result['usage'] = self.usage_status()
         result['default_rule'] = self.default_rule
+        result['profiles'] = self.list_profiles()
         try:
             result['key_saved'] = self.vault.has_key()
         except VaultError:
@@ -181,14 +187,16 @@ class Reminders:
             destination = self.destination
             has_rules = bool(self.settings['senders'] or self.settings['groups'])
             last_dial = self.last_dial
+            incompatible = self.incompatible_warning
         return linphone_diagnostics.inspect(destination, has_rules, self.phone.db, self.phone.status) | {
             'last_dial': last_dial,
+            'incompatible_warning': incompatible,
         }
 
     def change(self, settings):
         with self.lock:
             updated = reminder_config.validate(settings)
-            if updated == self.settings and not self.settings_needs_save:
+            if updated == self.settings and not self.settings_needs_save and not self.incompatible_warning:
                 return
             updated = reminder_config.save(self.config, updated)
             self.cancel_reviews()
@@ -199,9 +207,45 @@ class Reminders:
             self.settings = updated
             self.destination = reminder_config.destination_status(updated['phone_sip'])
             self.settings_needs_save = False
+            self.incompatible_warning = None
             if not updated['ai_enabled']:
                 self.secret = None
             self.status = 'waiting' if updated['enabled'] else 'off'
+
+    def reset(self):
+        with self.lock:
+            cleaned = reminder_config.save(self.config, reminder_config.fresh_defaults())
+            self.cancel_reviews()
+            self.pending.clear()
+            self.last_verdict = None
+            self.last_ai_error = None
+            self.armed_at = self.wall()
+            self.settings = cleaned
+            self.destination = 'missing'
+            self.settings_needs_save = False
+            self.incompatible_warning = None
+            self.secret = None
+            self.status = 'off'
+
+    def list_profiles(self):
+        with self.lock:
+            return reminder_config.list_profiles(self.config)
+
+    def save_profile(self, name, settings, *, overwrite=False):
+        with self.lock:
+            if type(overwrite) is not bool:
+                raise ValueError('覆蓋選項格式錯誤')
+            saved_name, _ = reminder_config.save_profile(self.config, name, settings, overwrite=overwrite)
+            return saved_name
+
+    def apply_profile(self, name):
+        with self.lock:
+            loaded = reminder_config.load_profile(self.config, name)
+            self.change(loaded)
+
+    def delete_profile(self, name):
+        with self.lock:
+            return reminder_config.delete_profile(self.config, name)
 
     def keys(self, action, secret=None):
         with self.key_lock:

@@ -58,6 +58,8 @@ def inspect(destination, has_rules, db_path, control='starting'):
 
 
 def startup_lines(report):
+    if report.get('incompatible_warning'):
+        yield f'提醒設定檔：不相容，已先暫停電話提醒（{report["incompatible_warning"]}）'
     app = report['app']
     version = f' {app["version"]}' if app['version'] else ''
     yield f'Linphone 桌面版：{APP_LABELS[app["status"]]}{version}'
