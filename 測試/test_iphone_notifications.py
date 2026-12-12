@@ -92,7 +92,8 @@ class TestMirror(unittest.TestCase):
             state, stop = {}, threading.Event()
             path = root/'archive.sqlite3'
             source = MacNotifications(root/'missing-db', root, root/'sources.json')
-            worker = SimpleNamespace(tick=lambda events, due: None, poll_intervals=lambda: {1})
+            worker = SimpleNamespace(tick=lambda events, due: None, poll_intervals=lambda: {1},
+                                     collection_wait=lambda: float('inf'))
             thread = threading.Thread(target=supervise, args=(path, source, stop, state, worker))
             thread.start()
             try:
@@ -123,9 +124,39 @@ class TestMirror(unittest.TestCase):
         stop = SimpleNamespace(is_set=lambda: len(scanned) >= 5, wait=wait)
         source = SimpleNamespace(poll=Mock(return_value=({}, {'status': 'active'})))
         worker = SimpleNamespace(tick=lambda events, due: scanned.append((now, due)),
-                                 poll_intervals=lambda: {2, 3})
+                                 poll_intervals=lambda: {2, 3}, collection_wait=lambda: float('inf'))
         with tempfile.TemporaryDirectory() as folder, patch.object(notification_source.time, 'monotonic', lambda: now):
             notification_source.supervise(Path(folder) / 'test.sqlite3', source, stop, {}, worker)
 
         self.assertEqual(scanned, [(100, {2, 3}), (102, {2}), (103, {3}), (104, {2}), (106, {2, 3})])
         self.assertEqual(source.poll.call_count, len(scanned))
+
+    def test_hourly_capture_services_reminders_without_extra_source_reads(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from line_unreadcall.notifications import notification_source
+
+        now = 0
+        scans = []
+        services = []
+
+        def wait(seconds):
+            nonlocal now
+            now += seconds
+
+        def tick(events, due):
+            if due:
+                scans.append((now, due))
+            else:
+                services.append(now)
+
+        stop = SimpleNamespace(is_set=lambda: now > 3605, wait=wait)
+        source = SimpleNamespace(poll=Mock(return_value=({}, {'status': 'active'})))
+        worker = SimpleNamespace(tick=tick, poll_intervals=lambda: {3600} if now < 3605 else {1},
+                                 collection_wait=lambda: float('inf'))
+        with tempfile.TemporaryDirectory() as folder, patch.object(notification_source.time, 'monotonic', lambda: now):
+            notification_source.supervise(Path(folder) / 'test.sqlite3', source, stop, {}, worker)
+
+        self.assertEqual(scans, [(0, {3600}), (3600, {3600}), (3605, {1})])
+        self.assertIn(5, services)
+        self.assertEqual(source.poll.call_count, len(scans))

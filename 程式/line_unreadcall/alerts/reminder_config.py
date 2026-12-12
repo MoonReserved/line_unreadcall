@@ -17,9 +17,11 @@ RETIRED_AI_MODELS = {'gpt-5-mini', 'gpt-5-mini-2025-08-07'}
 SCHEDULE_TIME = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 MAX_NAMES = 32
 MAX_PROMPT = 3000
+MAX_KEYWORDS = 100
+MAX_KEYWORD_LENGTH = 100
 TIMING_LIMITS = {
     'delay_seconds': (5, 300, 'AI 收集時間須為 5 至 300 秒'),
-    'poll_seconds': (1, 5, '掃描間隔須為 1 至 5 秒'),
+    'poll_seconds': (1, 3600, '掃描間隔須為 1 至 3600 秒的整數'),
 }
 DEFAULTS = {
     'enabled': False,
@@ -34,7 +36,7 @@ DEFAULTS = {
     'desktop_sip': '',
     'delay_seconds': 30,
     'cooldown_seconds': 120,
-    'poll_seconds': 1,
+    'poll_seconds': 5,
     **DEFAULT_AI_PRICES,
     'monthly_budget': 0,
     'ai_enabled': False,
@@ -78,16 +80,33 @@ def timing_overrides(data):
     return result
 
 
+def call_policy(policy, extra=()):
+    result = {'call_mode': policy_mode(policy, ('keywords_enabled', 'keywords', *extra))}
+    if 'keywords_enabled' not in policy and 'keywords' not in policy:
+        return result
+    enabled = policy.get('keywords_enabled', False)
+    words = policy.get('keywords', [])
+    if type(enabled) is not bool or not isinstance(words, list) or len(words) > MAX_KEYWORDS:
+        raise ValueError('關鍵字設定格式錯誤，或超過 100 組')
+    if any(not isinstance(word, str) or not 1 <= len(word.strip()) <= MAX_KEYWORD_LENGTH
+           or any(ch in word for ch in '\r\n\x00') for word in words):
+        raise ValueError('每個關鍵字須為 1 至 100 個字，且不可換行')
+    if enabled and not words:
+        raise ValueError('開啟關鍵字過濾時，請至少輸入一個關鍵字')
+    return result | {'keywords_enabled': enabled, 'keywords': list(dict.fromkeys(word.strip() for word in words))}
+
+
 def timed_policy(policy, extra=()):
-    return {'call_mode': policy_mode(policy, (*TIMING_LIMITS, *extra))} | timing_overrides(policy)
+    return call_policy(policy, (*TIMING_LIMITS, *extra)) | timing_overrides(policy)
 
 
 def group_profile(profile, extra=()):
-    result = {'call_mode': policy_mode(profile, ('members', 'group_enabled', 'members_enabled', *extra))}
+    result = call_policy(profile, ('members', 'group_enabled', 'members_enabled', *extra))
     members = profile.get('members', {})
     if not isinstance(members, dict) or len(members) > MAX_NAMES:
         raise ValueError('每個群組時段最多設定 32 位傳訊者')
-    result['group_enabled'] = profile.get('group_enabled', result['call_mode'] != 'off')
+    result['group_enabled'] = profile.get('group_enabled', result['call_mode'] != 'off'
+                                          or result.get('keywords_enabled', False))
     result['members_enabled'] = profile.get('members_enabled', bool(members))
     if any(type(result[key]) is not bool for key in ('group_enabled', 'members_enabled')):
         raise ValueError('群組通知範圍的開關格式錯誤')

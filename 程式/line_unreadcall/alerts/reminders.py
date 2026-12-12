@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
 """Local LINE reminder rules independent of platform-specific notification readers."""
 import datetime as dt
-from functools import partial
 import sqlite3
 import subprocess
 import threading
 import time
 import urllib.error
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 
 from . import ai_review, linphone_diagnostics, reminder_config
 from .keychain import VaultError
@@ -19,6 +20,9 @@ from ..notifications.notification_source import timestamp
 
 # Allow a short capture lag without dialing old notifications after a long interruption.
 IMMEDIATE_MAX_LAG_SECONDS = 30
+BATCH_SUBMIT_GRACE_SECONDS = 6
+MAX_EVENT_AGE = (reminder_config.TIMING_LIMITS['poll_seconds'][1]
+                 + max(IMMEDIATE_MAX_LAG_SECONDS, reminder_config.TIMING_LIMITS['delay_seconds'][1]))
 
 
 @dataclass
@@ -51,7 +55,12 @@ def match_route(event, settings):
 
 
 def may_notify(policy, settings):
-    return policy['call_mode'] == 'immediate' or (policy['call_mode'] == 'ai' and settings['ai_enabled'])
+    return (policy.get('keywords_enabled', False) or policy['call_mode'] == 'immediate'
+            or (policy['call_mode'] == 'ai' and settings['ai_enabled']))
+
+
+def keyword_match(body, policy):
+    return policy.get('keywords_enabled', False) and any(word.casefold() in body for word in policy['keywords'])
 
 
 def event_policy(route, event, settings, sent_at):
@@ -70,7 +79,12 @@ def event_policy(route, event, settings, sent_at):
             profile = schedule
     sender = (event.get('sender') or '').strip()
     if profile['members_enabled'] and sender in profile['members']:
-        return timing | profile['members'][sender]
+        member = timing | profile['members'][sender]
+        # Group keywords also run on the group's own scan, even for a slower or muted member.
+        if profile['group_enabled'] and profile.get('keywords_enabled'):
+            member['group_filter'] = profile
+            member['group_interval'] = timing['poll_seconds']
+        return member
     return timing | profile if profile['group_enabled'] else None
 
 
@@ -91,8 +105,9 @@ def enabled_poll_intervals(settings):
             if profile['group_enabled'] and may_notify(profile, settings):
                 intervals.add(group_interval)
             if profile['members_enabled']:
+                group_keywords = profile['group_enabled'] and profile.get('keywords_enabled')
                 intervals.update(member.get('poll_seconds', group_interval) for member in profile['members'].values()
-                                 if may_notify(member, settings))
+                                 if group_keywords or may_notify(member, settings))
     return intervals or {default}
 
 
@@ -119,6 +134,7 @@ class Reminders:
         self.last_ai_error = None
         self.armed_at = self.wall()
         self.last_call = float('-inf')
+        self.cooldowns = deque()
         self.last_dial = None
         self.status = 'waiting' if self.settings['enabled'] else 'off'
 
@@ -219,6 +235,12 @@ class Reminders:
         with self.lock:
             return enabled_poll_intervals(self.settings)
 
+    def collection_wait(self):
+        with self.lock:
+            if not self.pending:
+                return float('inf')
+            return min(batch.closes_at for batch in self.pending.values()) - self.wall()
+
     def tick(self, events, due_intervals=None):
         # Disk access stays outside the configuration lock.
         with self.lock:
@@ -255,7 +277,8 @@ class Reminders:
         approved = self.finish_reviews(wall)
         batches, immediate = self.ready_batches(events, wall, due_intervals)
         for batch in batches:
-            if wall > batch.closes_at + 6:
+            # Allow one scan interval plus I/O grace before dropping a stale batch.
+            if wall > batch.closes_at + batch.poll_seconds + BATCH_SUBMIT_GRACE_SECONDS:
                 self.status = 'batch_expired'
             else:
                 self.submit_review(batch)
@@ -263,48 +286,72 @@ class Reminders:
             self.call(now)
 
     def ready_batches(self, events, wall, due_intervals):
-        settings = self.settings
-        self.seen = {k: stamp for k, stamp in self.seen.items() if wall - stamp < 360}
-        arrivals = []
+        # A control-only tick has no snapshot. An empty snapshot can still close a batch.
+        if events is None:
+            return [], False
+        ready = []
         immediate = False
+        settings = self.settings
+        self.seen = {k: expiry for k, expiry in self.seen.items() if expiry >= wall}
+        # A slow rule can first see an event after several other calls have ended.
+        while self.cooldowns and self.cooldowns[0][1] < wall - MAX_EVENT_AGE:
+            self.cooldowns.popleft()
+        earliest = max(self.armed_at, wall - MAX_EVENT_AGE)
+        arrivals = []
         for key, event in events.items():
             if key in self.seen:
                 continue
             sent_at = timestamp(event.get('time'))
-            if sent_at is None or not self.armed_at <= sent_at <= wall:
+            if sent_at is None or not earliest <= sent_at <= wall:
                 continue
             route = match_route(event, settings)
             if route is None:
                 continue
             policy = event_policy(route, event, settings, sent_at)
-            if policy is None or not may_notify(policy, settings):
+            if policy is None:
                 continue
-            interval = policy['poll_seconds']
-            if due_intervals is not None and interval not in due_intervals:
-                continue
-            call_now = policy['call_mode'] == 'immediate'
-            max_age = (IMMEDIATE_MAX_LAG_SECONDS if call_now else policy['delay_seconds']) + max(3, interval)
-            if wall - sent_at > max_age:
-                continue
-            self.seen[key] = sent_at
-            if call_now:
-                immediate = True
-                continue
-            arrivals.append((sent_at, key, route, policy))
-        ready = []
-        for sent_at, key, route, policy in sorted(arrivals):
             delay, interval = policy['delay_seconds'], policy['poll_seconds']
             bucket = (route, delay, interval)
+            ai = policy['call_mode'] == 'ai' and settings['ai_enabled']
+            # Supplemental scans only extend collection for already open conversations.
+            due = due_intervals is None or interval in due_intervals or (ai and bucket in self.pending)
+            group_interval = policy.get('group_interval')
+            group_due = group_interval is not None and (due or group_interval in due_intervals)
+            if not group_due and not (due and may_notify(policy, settings)):
+                continue
+            if any(start <= sent_at < end for start, end in self.cooldowns):
+                self.seen[key] = sent_at + MAX_EVENT_AGE
+                self.status = 'cooldown'
+                continue
+            body = (event.get('body') or '').casefold()
+            group_hit = group_due and keyword_match(body, policy['group_filter'])
+            call_now = group_hit or (due and (policy['call_mode'] == 'immediate' or keyword_match(body, policy)))
+            if not call_now and not (due and ai):
+                continue
+            scan_interval = max(interval if due else 0, group_interval if group_hit else 0)
+            max_age = (IMMEDIATE_MAX_LAG_SECONDS if call_now else delay) + max(3, scan_interval)
+            if wall - sent_at > max_age:
+                continue
+            # A keyword hit can reappear on the other (slower) scan schedule.
+            keyword_age = max(interval, group_interval or 0) + IMMEDIATE_MAX_LAG_SECONDS
+            self.seen[key] = sent_at + max(360, max_age, keyword_age)
+            if call_now:
+                immediate = True
+            else:
+                arrivals.append((sent_at, key, bucket, policy.get('prompt', '')))
+
+        for sent_at, key, bucket, prompt in sorted(arrivals):
+            route, delay, interval = bucket
             batch = self.pending.get(bucket)
             if batch is None or sent_at >= batch.closes_at:
                 if batch is not None:
                     ready.append(batch)
-                batch = self.pending[bucket] = Batch(route, sent_at + delay, interval)
-            batch.messages.append(events[key] | {'criteria_override': policy.get('prompt', ''), 'pending': True})
+                # Start once, when first observed, regardless of how old this snapshot is.
+                batch = self.pending[bucket] = Batch(route, wall + delay, interval)
+            batch.messages.append(events[key] | {'criteria_override': prompt, 'pending': True})
             self.status = 'countdown'
         for bucket, batch in list(self.pending.items()):
-            can_close = due_intervals is None or batch.poll_seconds in due_intervals
-            if can_close and wall >= batch.closes_at:
+            if wall >= batch.closes_at:
                 ready.append(self.pending.pop(bucket))
         return sorted(ready, key=lambda batch: batch.closes_at), immediate
 
@@ -327,7 +374,7 @@ class Reminders:
             self.review_slots.release()
             raise
         future.add_done_callback(lambda _: self.review_slots.release())
-        self.reviews.append(Review(future, batch.closes_at + 20))
+        self.reviews.append(Review(future, self.wall() + 20))
         self.status = 'ai_reviewing'
 
     def judge_batch(self, messages, settings, generation):
@@ -390,6 +437,7 @@ class Reminders:
             return
         self.last_call = now
         attempt = self.wall()
+        self.cooldowns.append((attempt, attempt + self.settings['cooldown_seconds']))
         try:
             result = self.phone.call(self.settings['phone_sip'])
             self.status = 'dialing' if result == 'dialing' else 'dialed'

@@ -138,17 +138,21 @@ class TestReview(unittest.TestCase):
                               vault, default_prompt_file=default)
         self.addCleanup(reminders.close)
         route = '/api/v1/reminders/settings'
-        data = {'ai_enabled': False, 'delay_seconds': 45, 'cooldown_seconds': 90,
+        data = {'ai_enabled': False, 'delay_seconds': 45, 'cooldown_seconds': 90, 'poll_seconds': 3600,
                 'senders': ['假設個人'], 'groups': ['假設群組'],
                 'sender_prompts': {'假設個人': '個' * 3000}, 'group_prompts': {'假設群組': '群' * 3000},
                 'sender_policies': {'假設個人': {'call_mode': 'immediate',
+                                           'keywords_enabled': False, 'keywords': ['保留關鍵字'],
                                            'delay_seconds': 15, 'poll_seconds': 1}},
                 'group_policies': {'假設群組': {
                     'group_enabled': False, 'members_enabled': True,
                     'call_mode': 'immediate',
-                    'delay_seconds': 20, 'poll_seconds': 4,
-                    'members': {'假設個人': {'call_mode': 'ai', 'prompt': '個別群內提示詞', 'poll_seconds': 2}},
+                    'keywords_enabled': True, 'keywords': ['全組', '請回電'],
+                    'delay_seconds': 20, 'poll_seconds': 60,
+                    'members': {'假設個人': {'call_mode': 'ai', 'prompt': '個別群內提示詞', 'poll_seconds': 3600,
+                                         'keywords_enabled': True, 'keywords': ['個別']}},
                     'schedule': {'group_enabled': True, 'members_enabled': False, 'call_mode': 'off',
+                                 'keywords_enabled': True, 'keywords': ['夜間'],
                                  'start': '23:00', 'end': '07:00', 'members': {}},
                 }}}
         self.assertEqual(self.request(route, reminders=reminders)[0], 403)
@@ -163,6 +167,11 @@ class TestReview(unittest.TestCase):
         self.assertTrue(all(result['settings'][field] == value for field, value in data.items()))
         self.assertEqual(result['default_rule'], '本機共用提示詞')
         self.assertEqual(result['settings'], reminder_config.load(path))
+        self.assertEqual(json.loads(preview), result['settings'])
+        for invalid_words in ([], ['  '], [False], ['a\nb'], '緊急', ['x' * 101], ['x'] * 101):
+            rule = {'call_mode': 'ai', 'keywords_enabled': True, 'keywords': invalid_words}
+            invalid = data | {'sender_policies': {'假設個人': rule}}
+            self.assertEqual(self.request(route, 'POST', token='gui-test', data=invalid, reminders=reminders)[0], 400)
         for conflict in ({'call_mode': ['immediate', 'ai']}, {'call_mode': 'immediate', 'ai': True}):
             invalid = data | {'sender_policies': {'假設個人': conflict}}
             self.assertEqual(self.request(route, 'POST', token='gui-test', data=invalid, reminders=reminders)[0], 400)
@@ -170,9 +179,9 @@ class TestReview(unittest.TestCase):
                                       reminders=reminders)[0], 400)
         self.assertEqual(reminder_config.validate({})['cooldown_seconds'], 120)
         member = data['group_policies']['假設群組']['members']['假設個人']
-        member['poll_seconds'] = 6
+        member['poll_seconds'] = 3601
         self.assertEqual(self.request(route, 'POST', token='gui-test', data=data, reminders=reminders)[0], 400)
-        member['poll_seconds'] = 2
+        member['poll_seconds'] = 3600
         data['group_policies']['假設群組']['schedule']['start'] = '24:00'
         self.assertEqual(self.request(route, 'POST', token='gui-test', data=data, reminders=reminders)[0], 400)
         self.assertEqual(reminder_config.load(path), result['settings'])

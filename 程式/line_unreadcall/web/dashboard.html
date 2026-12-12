@@ -28,9 +28,11 @@
     <div><label for="phoneName">手機顯示名稱</label><input id="phoneName" type="text" maxlength="120"></div>
     <div><label for="callCooldown">撥號冷靜期（秒）</label><input id="callCooldown" type="number" min="5" max="3600" step="1" aria-describedby="cooldownHelp" required></div>
   </div>
-  <p id="cooldownHelp">預設 120 秒（2 分鐘），所有對象共用。同時符合撥號條件只撥一通。通話中或冷靜期內的即時提醒會合併，通知照常收錄。</p>
-  <label for="callDelay">AI 收集秒數（共用預設）</label><input id="callDelay" type="number" min="5" max="300" required>
-  <label for="pollSeconds">每幾秒檢查一次新通知（共用預設，1–5 秒）</label><input id="pollSeconds" type="number" min="1" max="5" step="1" required>
+  <p id="cooldownHelp">預設 120 秒（2 分鐘），所有對象共用，從嘗試撥號起算。<strong>冷靜期內收到的訊息只存入收件匣，不撥號、不送 AI 審核，命中關鍵字也一樣。</strong>依通知時間判斷，稍後掃到也不補撥。同時符合條件只撥一通。</p>
+  <label for="callDelay">AI 收集秒數（共用預設）</label><input id="callDelay" type="number" min="5" max="300" aria-describedby="delayHelp" required>
+  <p id="delayHelp">只有啟用 AI 且選擇「AI 審核判斷撥打」的規則會收集訊息。從首次掃到需審核的訊息開始計時，時間到再補掃一次，整批送審。</p>
+  <label for="pollSeconds">每幾秒檢查一次新通知（共用預設，1–3600 秒）</label><input id="pollSeconds" type="number" min="1" max="3600" step="1" value="5" aria-describedby="pollHelp" required>
+  <p id="pollHelp">預設 5 秒。間隔越長，提醒越晚。在兩次檢查之間消失的通知可能會漏掉。</p>
   <label for="desktopSip">接收遙控的桌面 SIP 帳號（選填）</label>
   <input id="desktopSip" type="text" autocomplete="off" spellcheck="false" maxlength="240" placeholder="留空即接受設定手機傳給此電腦任一帳號的指令">
   <label for="phoneSip">手機 Linphone SIP 位址</label>
@@ -38,14 +40,20 @@
   <p>填入手機 Linphone 的完整 SIP 位址。<button class="outline" id="dialHelp" type="button">檢查撥號環境</button></p>
   <section class="rule-section" aria-labelledby="scopeHeading">
     <h3 id="scopeHeading">指定對象和群組</h3>
-    <p>填寫收件匣中的完整名稱。選「接到就打」會在偵測到符合的新通知時直接撥號。選「AI 審核判斷撥打」會先收集通知，經 AI 判定需要來電時才撥號。</p>
+    <p>填寫收件匣中的完整名稱。開啟「關鍵字過濾」後，通知內文只要包含任一關鍵字，就直接撥號，該則不送 AI。未命中時依所選方式處理。</p>
+    <p>只想在命中時接到電話，請選「不撥打」。想讓 AI 判斷其他訊息，請選「AI 審核判斷撥打」。選「接到就打」則每則都會觸發撥號。</p>
     <div class="rule-heading"><h4>指定人員</h4><button class="outline" id="addSender" type="button">新增人員</button></div>
     <div id="senderRules" class="rules"></div>
     <div class="rule-heading"><h4>LINE 群組</h4><button class="outline" id="addGroup" type="button">新增群組</button></div>
     <div id="groupRules" class="rules"></div>
   </section>
   <template id="callMode">
-    <label>撥號方式
+    <label class="check keyword-toggle"><input type="checkbox" class="keywords-enabled">關鍵字過濾（命中直接撥號）</label>
+    <label class="keyword-list" hidden>每行一個關鍵字，英文不分大小寫
+      <textarea class="keywords" rows="3" placeholder="緊急&#10;請立即回電" spellcheck="false" required disabled></textarea>
+      <small>最多 100 個關鍵字，每個最多 100 字。</small>
+    </label>
+    <label><span class="mode-label">撥號方式</span>
       <select class="call-mode">
         <option value="off">不撥打</option>
         <option value="immediate">接到就打</option>
@@ -92,7 +100,7 @@
           <button class="outline add-member" type="button">新增傳訊者</button>
         </fieldset>
       </div>
-      <p class="scope-help">兩項皆開啟時，指定傳訊者使用個別設定，其餘人使用整個群組的設定。</p>
+      <p class="scope-help">群組關鍵字適用於所有成員，指定傳訊者可另外加上自己的關鍵字。任一邊命中就直接撥號。都沒命中時，指定傳訊者用個別設定，其餘人用群組設定。</p>
     </div>
   </template>
   <template id="ruleTiming">
@@ -101,7 +109,7 @@
       <p class="timing-inheritance"></p>
       <div class="settings-pair">
         <label>AI 收集秒數（5–300）<input class="timing-delay" type="number" min="5" max="300" step="1" placeholder="沿用預設"></label>
-        <label>檢查新通知間隔（1–5 秒）<input class="timing-poll" type="number" min="1" max="5" step="1" placeholder="沿用預設"></label>
+        <label>檢查新通知間隔（1–3600 秒）<input class="timing-poll" type="number" min="1" max="3600" step="1" placeholder="沿用預設"></label>
       </div>
     </details>
   </template>

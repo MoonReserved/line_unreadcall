@@ -83,8 +83,12 @@ class TestLocalBudget(unittest.TestCase):
     def test_validate_settings_and_example(self):
         example = Path(__file__).resolve().parents[1] / '設定/reminder_settings.example.json'
         self.assertEqual(json.loads(example.read_text()), reminder_config.DEFAULTS)
+        self.assertEqual(reminder_config.validate({})['poll_seconds'], 5)
+        for seconds in (1, 5, 6, 3600):
+            self.assertEqual(reminder_config.validate({'poll_seconds': seconds})['poll_seconds'], seconds)
         for bad in ({'input_price': True}, {'output_price': -1}, {'input_price': float('nan')},
-                    {'monthly_budget': 1, 'ai_model': 'custom-model'}, {'poll_seconds': 6}, {'poll_seconds': False},
+                    {'monthly_budget': 1, 'ai_model': 'custom-model'}, {'poll_seconds': 0}, {'poll_seconds': 3601},
+                    {'poll_seconds': 1.5}, {'poll_seconds': False},
                     {'notification_proxy': True}):
             with self.assertRaises(ValueError):
                 reminder_config.validate(bad)

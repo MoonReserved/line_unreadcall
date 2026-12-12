@@ -10,11 +10,13 @@ import unittest
 import urllib.error
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from line_unreadcall.alerts import ai_review, reminder_config
 from line_unreadcall.notifications.capture_notifications import prepare_archive, protect_inputs
 from line_unreadcall.alerts.linphone_adapter import ControlMessage, Linphone
+from line_unreadcall.notifications import notification_source
 from line_unreadcall.notifications.notification_source import FileNotifications
 from line_unreadcall.alerts.reminders import Reminders
 from line_unreadcall.notifications.source_sqlite import snapshot
@@ -401,13 +403,13 @@ class TestReminders(unittest.TestCase):
                 'members': {'指定人員': unread | {'poll_seconds': 4}},
             }},
         })
-        self.assertEqual(self.reminders.poll_intervals(), {1, 2, 3, 4})
+        self.assertEqual(self.reminders.poll_intervals(), {2, 3, 4, 5})
         self.now = 1001
         events = (self.event(self.now, key='mac/direct')
                   | self.event(self.now, key='mac/default', sender='其他人')
                   | self.event(self.now, key='mac/group', sender='群組成員', conversation='測試群組')
                   | self.event(self.now, key='mac/member', conversation='測試群組'))
-        self.reminders.tick(events, {1, 2})
+        self.reminders.tick(events, {2, 5})
         self.assertEqual(set(self.reminders.seen), {'mac/default', 'mac/direct'})
         self.phone.call.assert_called_once_with(DESTINATION)
         self.now = 1002
@@ -419,6 +421,230 @@ class TestReminders(unittest.TestCase):
         self.assertIn('mac/member', self.reminders.seen)
         self.assertEqual(self.reminders.snapshot()['pending'], 0)
         self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_hourly_rule_does_not_repeat_a_notification_on_the_next_scan(self):
+        self.reminders.change(self.settings | {'poll_seconds': 3600})
+        self.now += 3600
+        events = self.event(self.now - 1)
+        self.reminders.tick(events, {3600})
+        self.now += 3600
+        self.reminders.tick(events, {3600})
+        self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_late_scan_excludes_all_cooldown_messages_even_after_several_calls(self):
+        self.enable_ai(poll_seconds=300, cooldown_seconds=120, senders=['指定人員', '直接撥號'],
+                       sender_policies={
+                           '直接撥號': {'call_mode': 'immediate'},
+                           '指定人員': {'call_mode': 'ai', 'keywords_enabled': True, 'keywords': ['急件']}})
+        self.reminders.call(self.now)
+        self.now = 1150
+        self.reminders.call(self.now)
+        self.now = 1300
+        events = (self.event(1010, 'mac/first', sender='直接撥號')
+                  | self.event(1119.9, 'mac/second', body='應略過')
+                  | self.event(1150, 'mac/third', body='急件')
+                  | self.event(1269, 'mac/fourth', body='也應略過'))
+        self.reminders.tick(events, {300})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.assertFalse(self.reminders.pending or self.reminders.reviews)
+        self.assertEqual(self.reminders.collection_wait(), float('inf'))
+        self.assertEqual(set(events), set(self.reminders.seen))
+        self.reminders.tick(events | self.event(1270, 'mac/after', body='冷靜期結束'), {300})
+        self.now += 30
+        self.reminders.tick(events, set())
+        self.reminders.reviews[0].future.result(timeout=2)
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]], ['冷靜期結束'])
+
+    def test_keyword_during_collection_skips_ai_and_cooldown_keeps_followup_out_of_batch(self):
+        self.enable_ai(delay_seconds=10, sender_policies={'指定人員': {
+            'call_mode': 'ai', 'keywords_enabled': True, 'keywords': ['SOS', '立即處理']}})
+        self.now = 1001
+        self.reminders.tick(self.event(self.now, body='一般訊息'))
+        self.now = 1004
+        self.reminders.tick(self.event(self.now, 'mac/urgent', body='請立即處理'))
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.assertEqual(self.reminders.collection_wait(), 7)
+        self.now = 1011
+        self.reminders.tick(self.event(1008, 'mac/ignored', body='冷靜期內的訊息'))
+        self.reminders.reviews[0].future.result(timeout=2)
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]], ['一般訊息'])
+        self.reminders.tick(None, set())
+        self.phone.call.assert_called_once()
+
+    def test_keywords_work_without_ai_and_match_literal_body_only(self):
+        for mode in ('off', 'ai'):
+            with self.subTest(mode=mode):
+                self.reminders.change(self.settings | {'sender_policies': {'指定人員': {
+                    'call_mode': mode, 'poll_seconds': 11, 'keywords_enabled': True,
+                    'keywords': ['指定人員', ' SOS ', 'a.b']}}})
+                self.assertEqual(self.reminders.poll_intervals(), {11})
+                self.now += 121
+                self.phone.call.reset_mock()
+                self.reminders.tick(self.event(self.now, f'mac/{mode}/one', body='axb')
+                                    | self.event(self.now, f'mac/{mode}/two', body=None), {11})
+                self.phone.call.assert_not_called()
+                self.reminders.tick(self.event(self.now, f'mac/{mode}/three', body='請留意 sos！'), {11})
+                self.phone.call.assert_called_once_with(DESTINATION)
+                self.assertEqual(self.reminders.collection_wait(), float('inf'))
+                self.assertFalse(self.reminders.reviews)
+                self.judge.assert_not_called()
+
+    def test_group_and_member_keywords_override_ai_with_independent_scan_intervals(self):
+        member = {'call_mode': 'ai', 'keywords_enabled': True, 'keywords': ['專屬'], 'poll_seconds': 3600}
+        self.enable_ai(senders=[], groups=['群組'], group_policies={'群組': {
+            'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['全體'], 'poll_seconds': 5,
+            'members': {'指定人員': member, '靜音成員': {'call_mode': 'off'}}}})
+        self.assertEqual(self.reminders.poll_intervals(), {5, 3600})
+        self.now = 1005
+        first = self.event(1004, 'mac/first', conversation='群組', body='全體注意')
+        self.reminders.tick(first, {5})
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.now = 4600
+        self.reminders.tick(first, {3600})
+        self.phone.call.assert_called_once()
+        self.reminders.tick(self.event(4599, 'mac/member', conversation='群組', body='專屬提醒'), {3600})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.now += 121
+        self.reminders.tick(self.event(self.now, 'mac/other', sender='其他成員', conversation='群組', body='專屬提醒'), {5})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.reminders.tick(self.event(self.now, 'mac/muted', sender='靜音成員', conversation='群組', body='全體'), {5})
+        self.assertEqual(self.phone.call.call_count, 3)
+        self.assertFalse(self.reminders.pending or self.reminders.reviews)
+        self.judge.assert_not_called()
+
+    def test_overnight_keywords_respect_scope_toggles_and_member_fallback(self):
+        self.now = dt.datetime(2026, 12, 11, 22, 55).timestamp()
+        group = {'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['白天'], 'group_enabled': False,
+                 'members_enabled': True, 'members': {'指定人員': {'call_mode': 'off'}},
+                 'schedule': {'start': '23:00', 'end': '07:00', 'call_mode': 'off',
+                              'keywords_enabled': True, 'keywords': ['夜間'], 'members_enabled': True,
+                              'members': {'指定人員': {'call_mode': 'ai', 'keywords_enabled': True,
+                                                    'keywords': ['專屬'], 'poll_seconds': 2}}}}
+        self.enable_ai(senders=[], groups=['群組'], group_policies={'群組': group}, poll_seconds=60)
+        self.reminders.tick(self.event(self.now, 'mac/day', conversation='群組', body='白天'))
+        self.phone.call.assert_not_called()
+        self.now += 301
+        self.reminders.tick(self.event(self.now, 'mac/night', conversation='群組', body='夜間'), {2})
+        self.phone.call.assert_called_once()
+        self.assertFalse(self.reminders.pending)
+        self.now += 121
+        normal = self.event(self.now, 'mac/night-other', conversation='群組', body='白天')
+        self.reminders.tick(normal, {60})
+        self.assertFalse(self.reminders.pending)
+        self.reminders.tick(normal, {2})
+        self.assertEqual(self.reminders.collection_wait(), 30)
+
+    def test_hourly_ai_rule_can_review_and_call_between_scans(self):
+        self.enable_ai(poll_seconds=3600)
+        events = self.event(self.now + 1)
+        self.now += 3600
+        self.reminders.tick(events, {3600})
+        self.assertEqual(self.reminders.collection_wait(), 30)
+        self.assertFalse(self.reminders.reviews)
+        self.now += 30
+        self.reminders.tick(events, set())
+        self.reminders.reviews[0].future.result(timeout=2)
+        self.now += 5
+        self.reminders.tick(None, set())
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.judge.assert_called_once()
+
+    def test_supervisor_takes_final_snapshot_only_for_collecting_rule(self):
+        self.enable_ai(poll_seconds=60, delay_seconds=30, senders=['指定人員', '其他人'],
+                       sender_policies={'指定人員': {'call_mode': 'ai'}, '其他人': {'call_mode': 'immediate'}})
+        self.judge.side_effect = lambda messages, *_: len(messages) == 1
+        scans = []
+        calls = []
+        self.phone.call.side_effect = lambda _: calls.append(self.now)
+
+        def wait(seconds):
+            for review in self.reminders.reviews:
+                review.future.result(timeout=2)
+            self.now += seconds
+            return self.now > 1120
+
+        def poll(archive):
+            scans.append(self.now)
+            events = {}
+            if self.now >= 1059:
+                events.update(self.event(1059, 'mac/first', body='請立刻回電'))
+            if self.now >= 1065:
+                events.update(self.event(1065, 'mac/second', body='已處理，免回電'))
+                events.update(self.event(1065, 'mac/other', sender='其他人'))
+            return events, {'status': 'active'}
+
+        stop = SimpleNamespace(is_set=lambda: self.now > 1120, wait=wait)
+        with patch.object(notification_source.time, 'monotonic', lambda: self.now):
+            notification_source.supervise(None, SimpleNamespace(poll=poll), stop, {}, self.reminders)
+        self.assertEqual(scans, [1000, 1060, 1090, 1120])
+        self.judge.assert_called_once()
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]], ['請立刻回電', '已處理，免回電'])
+        self.assertEqual(calls, [1120])
+
+    def test_hourly_ai_starts_one_window_at_first_scan_including_old_and_recent_messages(self):
+        self.judge.side_effect = lambda messages, settings, key: any(m['body'] == '壓線急事' for m in messages)
+        self.enable_ai(poll_seconds=3600, delay_seconds=30)
+        events = {}
+        for index in range(20):
+            events |= self.event(self.now + 50 + index * 150, key=f'mac/matured-{index}', body=f'第{index}則')
+        events |= self.event(self.now + 3585, key='mac/tail', body='壓線急事')
+        self.now += 3600
+        self.reminders.tick(events, {3600})
+        self.assertFalse(self.reminders.reviews)
+        self.assertEqual(len(self.reminders.pending), 1)
+        self.assertEqual(self.reminders.collection_wait(), 30)
+
+        self.now += 29
+        followup = self.event(self.now, key='mac/extra', body='補充說明')
+        self.reminders.tick(followup, {3600})
+        self.assertEqual(self.reminders.collection_wait(), 1)
+        self.assertFalse(self.reminders.reviews)
+        self.now += 1
+        self.reminders.tick(followup, set())
+        self.assertEqual(len(self.reminders.pending), 0)
+        self.assertTrue(self.reminders.reviews[0].future.result(timeout=2))
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]],
+                         [f'第{i}則' for i in range(20)] + ['壓線急事', '補充說明'])
+        self.now += 5
+        self.reminders.tick(None, set())
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.judge.assert_called_once()
+
+    def test_scan_lag_within_grace_submits_while_stale_interrupted_batch_expires(self):
+        self.enable_ai(poll_seconds=5, delay_seconds=30)
+        self.now = 1000.1
+        first = self.event(self.now, key='mac/grace', body='正常延遲')
+        self.now = 1030.0
+        self.reminders.tick(first, {5})
+        self.assertEqual(len(self.reminders.pending), 1)
+        self.assertEqual(self.reminders.collection_wait(), 30)
+        self.now = 1066.5
+        self.reminders.tick(first, {5})
+        self.assertTrue(self.reminders.reviews[0].future.result(timeout=2))
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]], ['正常延遲'])
+        self.reminders.tick({}, set())
+
+        self.enable_ai(poll_seconds=60, delay_seconds=30)
+        self.phone.call.reset_mock()
+        self.judge.reset_mock()
+        self.now = 2001
+        self.reminders.tick(self.event(self.now, key='mac/stale', body='休眠前舊訊息'), {60})
+        self.now = 5000
+        self.reminders.tick({}, {60})
+        self.assertEqual(self.reminders.status, 'batch_expired')
+        self.judge.assert_not_called()
+
+        self.now = 5001
+        self.reminders.tick(self.event(self.now, key='mac/before-sleep', body='再次休眠前'), {60})
+        self.now = 8000
+        fresh = self.event(7960, key='mac/after-wake', body='喚醒後新訊息')
+        self.reminders.tick(fresh, {60})
+        self.assertFalse(self.reminders.reviews)
+        self.now += 30
+        self.reminders.tick(fresh, set())
+        self.assertTrue(self.reminders.reviews[0].future.result(timeout=2))
+        self.assertEqual([m['body'] for m in self.judge.call_args.args[0]], ['喚醒後新訊息'])
+        self.assertEqual(self.judge.call_count, 1)
 
     def test_group_ai_rules_with_different_timing_have_separate_batches(self):
         ai = {'call_mode': 'ai'}
@@ -432,11 +658,11 @@ class TestReminders(unittest.TestCase):
         events = (self.event(self.now, key='mac/group', sender='群組成員', conversation='測試群組', body='群組')
                   | self.event(self.now, key='mac/member', conversation='測試群組', body='個別'))
         self.reminders.tick(events, {2, 3})
-        self.now = 1006
+        self.now = 1005
         self.reminders.tick(events, {3})
-        self.judge.assert_not_called()
-        self.now = 1007
-        self.reminders.tick(events, {2})
+        self.assertFalse(self.reminders.reviews)
+        self.now = 1006
+        self.reminders.tick(events, set())
         self.reminders.reviews[0].future.result(timeout=2)
         self.assertEqual([message['body'] for message in self.judge.call_args.args[0]], ['個別'])
         self.now = 1011

@@ -201,7 +201,7 @@ const resultNames = {
   batch_expired:'已超過這批通知的送審時間', dialed:'已交給 Linphone 撥號',
   dialing:'正在進行 SRTP 通話', call_answered:'已接通 SRTP 通話', call_no_answer:'有響鈴，未接聽',
   call_rejected:'Linphone 拒絕通話（SIP 488）', call_cancelled:'已取消撥號',
-  call_error:'Linphone 撥號失敗', call_failed:'Linphone 撥號失敗', cooldown:'冷靜期內，新通知已合併',
+  call_error:'Linphone 撥號失敗', call_failed:'Linphone 撥號失敗', cooldown:'冷靜期內已略過提醒',
   remote_on:'手機已開啟提醒', remote_off:'手機已關閉提醒', control_error:'手機指令無法儲存',
   ai_reviewing:'AI 審核中', ai_declined:'AI 未核准撥號', ai_error:'AI 審核失敗',
   key_locked:'AI 金鑰尚未解鎖', budget_exceeded:'這一批預估超過月預算，已略過送審',
@@ -243,9 +243,26 @@ function showReminderState(state) {
   showLastDial(state.last_dial);
 }
 function appendCallMode(container, policy) {
-  const label = $('callMode').content.firstElementChild.cloneNode(true);
-  label.querySelector('select').value = policy.call_mode ?? 'off';
-  container.append(label);
+  container.append($('callMode').content.cloneNode(true));
+  container.querySelector('.call-mode').value = policy.call_mode ?? 'off';
+  const toggle = container.querySelector('.keywords-enabled');
+  const words = container.querySelector('.keywords');
+  words.value = (policy.keywords || []).join('\n');
+  toggle.checked = policy.keywords_enabled ?? false;
+  toggle.onchange = () => {
+    words.disabled = container.querySelector('.keyword-list').hidden = !toggle.checked;
+    container.querySelector('.mode-label').textContent = toggle.checked ? '未命中關鍵字時' : '撥號方式';
+  };
+  toggle.onchange();
+}
+function readCallMode(container) {
+  const mode = {call_mode:container.querySelector('.call-mode').value};
+  const toggle = container.querySelector('.keywords-enabled');
+  const keywords = container.querySelector('.keywords').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (toggle.checked && !keywords.length && !toggle.matches(':disabled')) {
+    throw new Error('開啟關鍵字過濾時，請至少輸入一個關鍵字。');
+  }
+  return keywords.length ? {...mode, keywords_enabled:toggle.checked, keywords} : mode;
 }
 function appendRuleTiming(row, policy, inheritance) {
   const timing = $('ruleTiming').content.firstElementChild.cloneNode(true);
@@ -338,7 +355,7 @@ function readRuleTiming(row) {
 function readMembers(list, enabled) {
   const entries = Array.from(list.children, row => [
     row.querySelector('.member-name').value.trim(),
-    {call_mode:row.querySelector('.call-mode').value, ...readRuleTiming(row), prompt:row.querySelector('.member-prompt').value.trim()},
+    {...readCallMode(row.querySelector('.member-mode')), ...readRuleTiming(row), prompt:row.querySelector('.member-prompt').value.trim()},
   ]).filter(([name]) => enabled || name);
   const names = entries.map(([name]) => name);
   if (names.includes('') || new Set(names).size !== names.length) {
@@ -349,7 +366,7 @@ function readMembers(list, enabled) {
 function readGroupProfile(container) {
   const membersEnabled = container.querySelector('.members-enabled').checked;
   return {
-    call_mode:container.querySelector('.group-fields .call-mode').value,
+    ...readCallMode(container.querySelector('.group-fields')),
     group_enabled:container.querySelector('.group-enabled').checked,
     members_enabled:membersEnabled,
     members:readMembers(container.querySelector('.member-list'), membersEnabled),
@@ -370,7 +387,7 @@ function readRules(list) {
   const rules = Array.from($(list).children, row => [
     row.querySelector('.rule-name').value.trim(),
     row.querySelector('.rule-prompt').value.trim(),
-    {...(list === 'groupRules' ? readGroupPolicy(row) : {call_mode:row.querySelector('.call-mode').value}), ...readRuleTiming(row)},
+    {...(list === 'groupRules' ? readGroupPolicy(row) : readCallMode(row.querySelector('.person-mode'))), ...readRuleTiming(row)},
   ]);
   if (rules.some(([name]) => !name)) throw new Error('請填寫完整的 LINE 人員或群組名稱。');
   const names = rules.map(([name]) => name);

@@ -13,6 +13,9 @@ from .iphone_notifications import Mirror
 from .line_watch import record_query
 from .source_sqlite import snapshot, source_version
 
+# Keep Linphone controls, AI results and settings responsive between LINE scans.
+SERVICE_INTERVAL_SECONDS = 5
+
 
 def timestamp(value):
     try:
@@ -116,8 +119,13 @@ def supervise(store, source, stop, monitor, reminders):
                 now = time.monotonic()
                 next_checks = {interval: next_checks.get(interval, now) for interval in reminders.poll_intervals()}
                 due = {interval for interval, deadline in next_checks.items() if deadline <= now}
-                if not due:
-                    stop.wait(min(next_checks.values()) - now)
+                # A closing AI window gets a final snapshot without shifting regular scan times.
+                remaining = min(min(next_checks.values()) - now, reminders.collection_wait())
+                if not due and remaining > 0:
+                    if remaining <= SERVICE_INTERVAL_SECONDS:
+                        stop.wait(remaining)
+                    elif not stop.wait(SERVICE_INTERVAL_SECONDS):
+                        reminders.tick(None, set())
                     continue
                 for interval in due:
                     deadline = next_checks[interval]

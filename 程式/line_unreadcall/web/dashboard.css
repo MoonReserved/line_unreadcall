@@ -644,6 +644,22 @@ code {
   margin:8px 0;
 }
 
+.keyword-toggle {
+  margin:8px 0;
+}
+
+.keyword-list:not([hidden]) {
+  display:grid;
+  gap:4px;
+  padding:8px 10px;
+  background:#eef6f2;
+  border-radius:7px;
+}
+
+#cooldownHelp strong {
+  color:#814316;
+}
+
 .group-profile {
   display:grid;
   gap:8px;
