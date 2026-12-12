@@ -1,0 +1,21 @@
+{
+  "enabled": false,
+  "senders": [],
+  "groups": [],
+  "sender_prompts": {},
+  "group_prompts": {},
+  "sender_policies": {},
+  "group_policies": {},
+  "phone_name": "",
+  "phone_sip": "",
+  "desktop_sip": "",
+  "delay_seconds": 30,
+  "cooldown_seconds": 120,
+  "poll_seconds": 1,
+  "input_price": 0.10,
+  "output_price": 0.50,
+  "monthly_budget": 0,
+  "ai_enabled": false,
+  "ai_model": "gpt-6-luna",
+  "ai_rule": ""
+}

@@ -1,0 +1,232 @@
+<!doctype html>
+<!-- Copyright (C) 2026 黃郁翔 | SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>line_unreadcall · 通知收件匣</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<body>
+<header class="top"><div class="brand"><i aria-hidden="true">::</i>line_unreadcall</div><div id="capture" role="status"><span class="dot"></span><span id="captureText">連線中</span></div></header>
+<main>
+<nav aria-label="工作區"><button id="inboxTab" aria-current="page">通知收件匣</button><button id="reminderTab" hidden>電話提醒</button><button id="diagnosticsTab" hidden>撥號診斷</button><button id="apiTab">API 串接</button><button id="aboutTab">說明與授權</button></nav>
+<div id="keyBanner" class="key-banner" hidden><span id="keyBannerText" role="status"></span><button id="jumpToKey" type="button">前往金鑰設定</button></div>
+<p id="error" role="alert" hidden></p>
+<form id="login" hidden><label for="tokenInput">本機 API 金鑰</label><div class="row"><input id="tokenInput" type="password" autocomplete="off" required><button class="solid">開啟收件匣</button></div><p>雙擊專案最外層的「一鍵啟動.command」進入管理頁。協作程式可使用「資料／憑證」內的唯讀金鑰。</p></form>
+<section id="inbox">
+<div class="heading"><h1>通知收件匣</h1><button class="outline" id="refresh">重新整理</button></div>
+<div class="stats"><div><small>已擷取</small><strong id="total">—</strong></div><div><small>LINE</small><strong id="line">—</strong></div><div><small>訊息</small><strong id="messages">—</strong></div><div><small>待審核</small><strong id="pending">—</strong></div><div><small>建議來電</small><strong id="calls">—</strong></div></div>
+<div class="panes">
+<section class="listpanel" aria-label="通知清單">
+<div class="filters"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="搜尋來訊者或內容" aria-label="搜尋來訊者或內容"></label><div class="row"><select id="app" aria-label="通知來源"><option value="">所有來源</option><option>LINE</option><option>訊息</option></select><select id="state" aria-label="審核狀態"><option value="">所有狀態</option><option value="pending">待審核</option><option value="claimed">審核中</option><option value="reviewed">已審核</option></select></div></div>
+<div id="list"></div><div class="pages" id="pages" hidden><button id="prev">上一頁</button><span id="page"></span><button id="next">下一頁</button></div></section>
+<section class="detail" id="detail" aria-label="通知內容"></section>
+</div></section>
+<section id="reminder" hidden>
+<div class="heading"><h1>電話提醒</h1><span id="reminderState" class="status" role="status">正在讀取設定</span></div>
+<div class="apiGrid reminder-grid">
+<article><h2>LINE 和 Linphone</h2>
+<form id="reminderForm" class="settings-form">
+  <label class="check"><input type="checkbox" id="reminderEnabled">開啟電話提醒</label>
+  <div class="settings-pair">
+    <div><label for="phoneName">手機顯示名稱</label><input id="phoneName" type="text" maxlength="120"></div>
+    <div><label for="callCooldown">撥號冷靜期（秒）</label><input id="callCooldown" type="number" min="5" max="3600" step="1" aria-describedby="cooldownHelp" required></div>
+  </div>
+  <p id="cooldownHelp">預設 120 秒（2 分鐘），所有對象共用。同時符合撥號條件只撥一通。通話中或冷靜期內的即時提醒會合併，通知照常收錄。</p>
+  <label for="callDelay">AI 收集秒數（共用預設）</label><input id="callDelay" type="number" min="5" max="300" required>
+  <label for="pollSeconds">每幾秒檢查一次新通知（共用預設，1–5 秒）</label><input id="pollSeconds" type="number" min="1" max="5" step="1" required>
+  <label for="desktopSip">接收遙控的桌面 SIP 帳號（選填）</label>
+  <input id="desktopSip" type="text" autocomplete="off" spellcheck="false" maxlength="240" placeholder="留空即接受設定手機傳給此電腦任一帳號的指令">
+  <label for="phoneSip">手機 Linphone SIP 位址</label>
+  <input id="phoneSip" type="text" spellcheck="false" autocapitalize="none" maxlength="240" placeholder="sip:帳號@sip.linphone.org">
+  <p>填入手機 Linphone 的完整 SIP 位址。<button class="outline" id="dialHelp" type="button">檢查撥號環境</button></p>
+  <section class="rule-section" aria-labelledby="scopeHeading">
+    <h3 id="scopeHeading">指定對象和群組</h3>
+    <p>填寫收件匣中的完整名稱。選「接到就打」會在偵測到符合的新通知時直接撥號。選「AI 審核判斷撥打」會先收集通知，經 AI 判定需要來電時才撥號。</p>
+    <div class="rule-heading"><h4>指定人員</h4><button class="outline" id="addSender" type="button">新增人員</button></div>
+    <div id="senderRules" class="rules"></div>
+    <div class="rule-heading"><h4>LINE 群組</h4><button class="outline" id="addGroup" type="button">新增群組</button></div>
+    <div id="groupRules" class="rules"></div>
+  </section>
+  <template id="callMode">
+    <label>撥號方式
+      <select class="call-mode">
+        <option value="off">不撥打</option>
+        <option value="immediate">接到就打</option>
+        <option value="ai">AI 審核判斷撥打</option>
+      </select>
+    </label>
+  </template>
+  <template id="notificationRule">
+    <div class="rule">
+      <div class="rule-name-row">
+        <label><span class="rule-name-label"></span><input class="rule-name" type="text" maxlength="160" required></label>
+        <button class="outline remove-rule" type="button">移除</button>
+      </div>
+      <div class="person-mode"></div>
+      <div class="day-profile" role="group" aria-label="日常群組規則" hidden></div>
+      <details>
+        <summary>個別提示詞</summary>
+        <label>提示詞<textarea class="rule-prompt" rows="4" maxlength="3000" placeholder="留空即套用共用提示詞"></textarea></label>
+      </details>
+      <details class="group-options" hidden>
+        <summary>每日排程</summary>
+        <label class="check"><input type="checkbox" class="schedule-enabled">啟用每日排程</label>
+        <fieldset class="schedule-settings" disabled hidden>
+          <div class="settings-pair">
+            <label>開始<input type="time" class="schedule-start" value="23:00" required></label>
+            <label>結束<input type="time" class="schedule-end" value="07:00" required></label>
+          </div>
+          <p>依本機時區。結束時間早於開始時間時跨午夜。</p>
+          <div class="schedule-profile" role="group" aria-label="排程時段群組規則"></div>
+        </fieldset>
+      </details>
+    </div>
+  </template>
+  <template id="groupProfile">
+    <div class="group-profile">
+      <div class="group-scope">
+        <label class="check"><input type="checkbox" class="group-enabled"><b>針對整個群組發言</b></label>
+        <fieldset class="scope-fields group-fields" aria-label="整個群組的通知方式"></fieldset>
+      </div>
+      <div class="group-scope">
+        <label class="check"><input type="checkbox" class="members-enabled"><b>針對個別傳訊者</b></label>
+        <fieldset class="scope-fields member-fields" aria-label="個別傳訊者設定">
+          <div class="member-list rules"></div>
+          <button class="outline add-member" type="button">新增傳訊者</button>
+        </fieldset>
+      </div>
+      <p class="scope-help">兩項皆開啟時，指定傳訊者使用個別設定，其餘人使用整個群組的設定。</p>
+    </div>
+  </template>
+  <template id="ruleTiming">
+    <details class="rule-timing">
+      <summary>進階時間設定</summary>
+      <p class="timing-inheritance"></p>
+      <div class="settings-pair">
+        <label>AI 收集秒數（5–300）<input class="timing-delay" type="number" min="5" max="300" step="1" placeholder="沿用預設"></label>
+        <label>檢查新通知間隔（1–5 秒）<input class="timing-poll" type="number" min="1" max="5" step="1" placeholder="沿用預設"></label>
+      </div>
+    </details>
+  </template>
+  <template id="groupMemberRule">
+    <div class="rule member-rule">
+      <div class="rule-name-row">
+        <label>指定名稱<input class="member-name" type="text" maxlength="160" placeholder="LINE 完整顯示名稱" required></label>
+        <button class="outline remove-member" type="button">移除</button>
+      </div>
+      <div class="member-mode"></div>
+      <label>個別提示詞<textarea class="member-prompt" rows="3" maxlength="3000" placeholder="留空即套用群組提示詞"></textarea></label>
+    </div>
+  </template>
+</form></article>
+<div class="settings-side">
+  <article><h2>OpenAI 審核</h2>
+    <div class="settings-form">
+      <label class="check"><input type="checkbox" id="aiEnabled" form="reminderForm">允許這台電腦使用 OpenAI 審核</label>
+      <div id="aiFields" class="settings-form">
+        <label for="aiModel">模型</label><input id="aiModel" form="reminderForm" type="text" maxlength="80">
+        <div class="rule-heading"><label for="aiRule">共用判定提示詞</label><button class="outline" id="resetPrompt" type="button">改用預設</button></div>
+        <textarea id="aiRule" form="reminderForm" rows="6" maxlength="3000" placeholder="留空即套用共用預設提示詞"></textarea>
+        <details><summary>查看共用預設提示詞</summary><p id="defaultPromptPreview" class="prompt-preview"></p></details>
+        <p>AI 規則需要允許 OpenAI 並解鎖金鑰後才會執行。程式會固定檢查 AI 的判定格式。</p>
+        <details><summary>Token 用量與每月預算</summary>
+          <div class="settings-pair">
+            <label>輸入單價（美元／百萬 tokens）<input id="inputPrice" form="reminderForm" type="number" min="0" max="100000" step="0.000001" required></label>
+            <label>輸出單價（美元／百萬 tokens）<input id="outputPrice" form="reminderForm" type="number" min="0" max="100000" step="0.000001" required></label>
+          </div>
+          <label>每月預算（美元）<input id="monthlyBudget" form="reminderForm" type="number" min="0" max="100000" step="0.000001" required></label>
+          <p>預填單價依預設模型的標準文字費率估算。更換模型時請核對輸入、輸出單價。實際費用以 <a href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noopener noreferrer">OpenAI 官方價格公告</a> 為準。</p>
+          <p>預算填 0 可只記錄用量。啟用預算時請填兩種單價。程式計入已用與預留費用，達 80% 提醒，下一批預估超額時暫停送審。</p>
+        </details>
+        <p id="usageState" role="status"></p>
+        <p id="aiVerdict" role="status" hidden></p>
+      </div>
+    </div>
+  </article>
+  <article id="keyPanel"><h2>OpenAI 金鑰</h2>
+    <form id="keyForm" class="settings-form">
+      <label for="openAiKey">新增或更換金鑰</label>
+      <input id="openAiKey" type="password" autocomplete="off" spellcheck="false" maxlength="503">
+      <div class="settings-actions">
+        <button type="submit" class="outline">儲存金鑰</button>
+        <button type="button" class="outline" id="unlockKey">解鎖金鑰</button>
+        <button type="button" class="outline" id="lockKey">鎖定</button>
+        <button type="button" class="outline" id="deleteKey">刪除金鑰</button>
+      </div>
+      <p id="keyState" role="status"></p>
+      <p>金鑰存放在這台 Mac 的鑰匙圈。解鎖時若出現系統提示，請選「允許一次」。</p>
+    </form>
+  </article>
+  <article><h2>手機遙控</h2>
+    <p>用設定中的手機 SIP 帳號，在 Linphone 的一對一加密對話中傳給電腦帳號。</p>
+    <div class="copyline"><code>提醒開啟</code><code>提醒關閉</code></div>
+    <p id="controlState" role="status">正在連接 Linphone 訊息</p>
+    <p id="controlReplyState" role="status" hidden></p>
+  </article>
+</div>
+<article class="settings-footer settings-form">
+  <h2>提醒設定管理</h2>
+  <div><button class="solid" type="submit" form="reminderForm">儲存提醒設定</button></div>
+  <p id="settingsFeedback" role="status"></p>
+  <details><summary>搬移提醒設定</summary>
+    <p>匯出已儲存的規則、提示詞、單價及手機帳號。匯入後請核對撥打對象，再按「儲存提醒設定」。</p>
+    <button type="button" class="outline" id="exportRules">匯出設定 JSON</button>
+    <label>匯入設定 JSON<input type="file" id="importRules" accept=".json,application/json"></label>
+  </details>
+</article>
+</div></section>
+<section id="diagnostics" hidden>
+<div class="heading"><h1>Linphone 撥號診斷</h1><button class="outline" id="recheckDial" type="button">重新檢查</button></div>
+<div class="apiGrid">
+  <article>
+    <h2>本機檢查</h2>
+    <p id="dialCheckFeedback" role="status"></p>
+    <dl id="dialChecks" class="metadata" hidden></dl>
+    <button class="outline" id="dialSettings" type="button">設定撥打對象</button>
+    <h3>最近一次自動撥號</h3>
+    <p id="lastDial" role="status">尚無紀錄</p>
+  </article>
+  <article>
+    <h2>撥不通時怎麼排查</h2>
+    <ol>
+      <li><b>先在 Mac 的 Linphone 手動試撥。</b><p>打給網頁上所填的同一個手機 SIP 位址。確認 Mac 和手機上的 Linphone 帳號已註冊且在線上。手機先保持 Linphone 在前景，便於確認是否收到來電。</p></li>
+      <li><b>在手機的 Linphone 選擇 SRTP。</b><p>Mac 的自動撥號會直接使用 Linphone SDK 並要求 SRTP。Mac 的手動通話可在 Linphone 另外選擇加密方式。</p></li>
+      <li><b>手動試撥成功後，再測通知觸發。</b><p>Mac 自動通話的結果在本頁查看。若顯示撥號失敗，請確認已安裝官方 Linphone，且預設桌面帳號已登入。其他系統使用桌面版 Linphone 的通話紀錄。</p></li>
+    </ol>
+  </article>
+</div>
+</section>
+<section id="api" hidden><div class="heading"><h1>API 串接</h1></div>
+<div class="apiGrid"><article><h2>唯讀 API</h2><label>本機 API 位址</label><div class="copyline"><code id="apiUrl"></code><button id="copyUrl">複製位址</button></div><label>驗證方式</label><div class="copyline"><code>Authorization: Bearer …</code><button id="copyKey">複製唯讀金鑰</button></div><p>供同一台電腦上的程式查閱通知與既有審核結果。</p><a href="/openapi.json" target="_blank" rel="noopener">開啟 OpenAPI 規格 ↗</a><p id="copyState" role="status"></p></article>
+<article><h2>端點</h2><ul><li><code>GET /status</code> 查看擷取狀態</li><li><code>GET /notifications</code> 查詢通知</li></ul></article></div></section>
+<section id="about" hidden>
+  <div class="heading"><h1>說明與授權</h1></div>
+  <div class="apiGrid about-grid">
+    <article>
+      <h2>開發者與專案授權</h2>
+      <p>桃園市政府警察局大溪分局三元派出所所長 黃郁翔</p>
+      <p>Copyright © 2026 黃郁翔。本專案為個人自主開發之自由開源軟體；所列服務機關與職稱僅供標示作者身分，非屬桃園市政府警察局或任何政府機關委託、發布、背書或維護之官方軟體，亦不連接任何警政或公務內部系統。</p>
+      <p>本程式依自由軟體基金會（Free Software Foundation）發布之 <b>GNU Affero General Public License 第 3 版</b>（或依您的選擇之任何後續版本，SPDX：<code>AGPL-3.0-or-later</code>）授權釋出。本程式係依「現狀（AS IS）」提供，<b>不附帶任何明示或默示之擔保</b>（包括但不限於適銷性或特定用途適用性之默示擔保）。正式權利義務與免責範圍概以隨附之英文授權原文為準：<a href="/LICENSE" target="_blank" rel="noopener">開啟本機 LICENSE 原文 ↗</a>、<a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener noreferrer">GNU 官方條款頁面 ↗</a></p>
+    </article>
+    <article>
+      <h2>第三方元件與外部服務</h2>
+      <table class="license-table">
+        <thead><tr><th scope="col">元件</th><th scope="col">用途與授權</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Python 標準函式庫</th><td>本機伺服器、資料讀取與 API 呼叫僅使用 Python 3.9+ 標準函式庫，不封裝亦無須安裝第三方 pip 套件。Python 及其隨附元件條款見 <a href="https://docs.python.org/3/license.html" target="_blank" rel="noopener noreferrer">Python 授權文件</a>。</td></tr>
+          <tr><th scope="row">SQLite</th><td>透過 Python 內建 <code>sqlite3</code> 讀取通知快照與保存本機資料。SQLite 核心程式碼屬公有領域（Public Domain）。<a href="https://www.sqlite.org/copyright.html" target="_blank" rel="noopener noreferrer">SQLite 著作權說明</a></td></tr>
+          <tr><th scope="row">Linphone 與 Liblinphone</th><td>桌面程式由使用者自行自官方管道安裝；本專案儲存庫與移機包不封裝、亦不隨附散布 <code>Linphone.app</code> 或任何 <code>Liblinphone</code> 二進位框架。macOS 的自動撥號與加密回覆於執行期驗證 Belledonne Communications 簽章後，透過 <code>ctypes</code> 載入本機已安裝之 Liblinphone SDK（桌面開源版採 GNU GPLv3，SDK 開源授權採 GNU AGPLv3 或對應版本之 GPLv3，另提供商業專有授權；依 GNU AGPLv3 與 GPLv3 第 13 條之相容規定，與本專案之 GNU AGPLv3 相容）。<a href="https://www.linphone.org/en/faq/" target="_blank" rel="noopener noreferrer">Linphone 授權問答</a>、<a href="https://www.linphone.org/en/liblinphone-voip-sdk/" target="_blank" rel="noopener noreferrer">Liblinphone SDK 授權</a></td></tr>
+          <tr><th scope="row">macOS 系統框架</th><td>於 macOS 執行期呼叫作業系統內建之 Security 與 Core Foundation 框架存取本機鑰匙圈。系統框架由 Apple macOS 提供，本專案封裝不含任何系統框架檔案。</td></tr>
+          <tr><th scope="row">LINE 與 OpenAI</th><td>LINE 由使用者自行安裝，本程式僅唯讀解析作業系統本機通知資料，不修改亦不逆向工程 LINE 程式。OpenAI 審核為選用功能，啟用時以標準 HTTPS 直連官方 Responses API，不隨附 OpenAI SDK。使用上述外部服務須各自遵守其條款。<a href="https://terms.line.me/line_terms?lang=zh-Hant" target="_blank" rel="noopener noreferrer">LINE 服務條款</a>、<a href="https://openai.com/policies/" target="_blank" rel="noopener noreferrer">OpenAI 條款與政策</a></td></tr>
+        </tbody>
+      </table>
+      <p>商標聲明：LINE、Linphone、Liblinphone、OpenAI、macOS、iPhone、Python 與 SQLite 等名稱與商標分屬其各自權利人所有；本專案僅為說明系統相容性與整合方式而提及，與上述公司或組織無隸屬、合夥、授權或背書關係。</p>
+    </article>
+    <article>
+      <h2>開源散布、衍生修改與合規須知</h2>
+      <ol>
+        <li><b>重新散布與網路遠端互動義務（GNU AGPLv3 第 4–6 條、第 13 條）。</b>重新散布本專案原始碼或修改版時，須保留著作權聲明、無擔保聲明與隨附之 <code>LICENSE</code> 全文，並以 GNU AGPLv3 釋出衍生作品。本程式預設僅綁定本機迴路（<code>127.0.0.1</code>），完整原始碼隨附於專案目錄與公開儲存庫；<b>若任何人修改本程式並提供他人透過電腦網路遠端互動，依 GNU AGPLv3 第 13 條規定，修改版必須向所有遠端互動使用者顯著提供免費取得其對應完整原始碼（Corresponding Source）之管道</b>。若擬整合至閉源專有環境而不遵循 AGPLv3，須分別向本專案著作權人及 Belledonne Communications 取得相應授權。<p><a href="/LICENSE" target="_blank" rel="noopener">專案 LICENSE 全文</a>、<a href="https://www.gnu.org/licenses/gpl-faq.html#AllCompatibility" target="_blank" rel="noopener noreferrer">GNU 授權相容說明</a></p></li>
+        <li><b>職務著作與公務職稱發表規範。</b>依《著作權法》第 11 條，受雇人於職務上完成之著作，除契約另有約定外，著作財產權原則上歸雇用人（服務機關）享有；非職務上自主完成之著作則歸創作人享有。公務員若代表服務機關名義或使用服務機關職稱，發表與個人職務或機關業務職掌有關之言論，應依《公務員服務法》第 5 條及《公務員發表職務言論同意辦法》取得服務機關同意。<p><a href="https://law.moj.gov.tw/LawClass/LawSingle.aspx?pcode=J0070017&amp;flno=11" target="_blank" rel="noopener noreferrer">著作權法第 11 條</a>、<a href="https://law.moj.gov.tw/LawClass/LawSingle.aspx?pcode=S0020038&amp;flno=5" target="_blank" rel="noopener noreferrer">公務員服務法第 5 條</a></p></li>
+        <li><b>公開與提交時之機敏資料隔離。</b>公開儲存庫、Issue 或提交歷史（Git history）嚴禁納入 API 金鑰、SIP 帳號、<code>linphonerc</code>、私人提示詞、真實通知、群組或人員名單、案件資料與其他公務機密或個人資料。測試與設定範例一律僅使用合成資料。</li>
+      </ol>
+    </article>
+  </div>
+</section>
+</main></body></html>

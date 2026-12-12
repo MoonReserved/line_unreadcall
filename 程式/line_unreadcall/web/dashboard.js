@@ -1,0 +1,535 @@
+// Copyright (C) 2026 黃郁翔
+// SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
+'use strict';
+const $ = (id) => document.getElementById(id);
+const fragment = new URLSearchParams(location.hash.slice(1)).get('session');
+if (fragment) {
+  sessionStorage.setItem('line_unreadcall_session', fragment);
+  history.replaceState(null, '', location.pathname);
+}
+let token = sessionStorage.getItem('line_unreadcall_session') || '';
+let selected = null, offset = 0, requestNumber = 0, lastList = '', delay;
+const size = 30;
+const decisionNames = {call:'建議來電', skip:'無須來電', manual:'人工確認'};
+const stateNames = {pending:'待審核', claimed:'審核中', reviewed:'已審核'};
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function alertUser(message) {
+  $('error').textContent = message;
+  $('error').hidden = !message;
+}
+async function api(path, method='GET', data) {
+  const headers = {Authorization:'Bearer ' + token};
+  if (data !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch('api/v1/' + path, {method,headers,body:JSON.stringify(data),cache:'no-store'});
+  if (res.status === 401) {
+    $('login').hidden = false;
+    throw new Error('請使用本機金鑰登入，或從專案的啟動檔開啟收件匣。');
+  }
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || '本機 API 暫時無法使用');
+  return result;
+}
+function stamp(t, short=false) {
+  const time = new Date(t);
+  if (!t || Number.isNaN(time.valueOf())) return '時間未提供';
+  return new Intl.DateTimeFormat('zh-TW', {year:short?undefined:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',hour12:false}).format(time);
+}
+function tag(event) {return node('span', event.app_name, 'tag' + (event.app_name==='LINE'?' line':''));}
+function status(event) {return node('span', decisionNames[event.decision] || stateNames[event.state],
+  'status' + (event.decision==='call'?' call':''));}
+function drawDetail(event) {
+  const wrap = $('detail');
+  wrap.replaceChildren();
+  if (!event) {wrap.append(node('p','選擇一則通知以查看內容。','empty')); return;}
+  const head = node('div',null,'metaLine'); head.append(tag(event),status(event));
+  wrap.append(head,node('h2',event.sender || event.title || '通知詳情'));
+  const dl = node('dl',null,'metadata');
+  const titleOnly = !event.sender && !event.conversation && Boolean(event.title?.trim());
+  const contact = titleOnly ? ['通知顯示名稱', event.title] : ['來訊者', event.sender || '通知未明確指出'];
+  const pairs = [['通知時間',stamp(event.time)],['通知來源',({iphone_mirror:'iPhone 轉送', mac_notification_center:'Mac 通知中心', read_only_feed:'唯讀訊息來源'})[event.source]],contact,
+    ['辨識依據',event.sender_source],['對話或群組',event.conversation],['原始標題',titleOnly ? null : event.title],
+    ['副標題',event.subtitle],['App 識別碼',event.app_id]];
+  pairs.forEach(([name,val])=>{if(val)dl.append(node('dt',name),node('dd',val));});
+  wrap.append(dl,node('h3','通知內容'),node('p',event.body || '這則通知未提供文字預覽。','bodyText'));
+  if(event.reason) {
+    const box=node('div',null,'reason');box.append(node('h3','審核理由'),node('p',event.reason,'bodyText'));
+    wrap.append(box);
+  }
+}
+function drawList(events) {
+  const active=events.find(e=>e.notification_id===selected) || events[0];
+  selected=active?active.notification_id:null;
+  const signature=JSON.stringify([events,selected]);
+  if(signature===lastList)return;
+  lastList=signature;
+  const list=$('list');list.replaceChildren();
+  if(!events.length) list.append(node('p',$('app').value==='LINE'?'目前沒有符合條件的 LINE 通知。':'目前沒有符合條件的通知。','empty'));
+  for(const event of events) {
+    const row=node('button',null,'item'+(event===active?' active':''));
+    row.setAttribute('aria-pressed',String(event===active));
+    const top=node('div',null,'metaLine');top.append(tag(event),node('time',stamp(event.time,true)));
+    row.append(top,node('b',event.sender || event.title || '未提供顯示名稱'),node('span',event.body || '無文字預覽','snippet'));
+    row.onclick=()=>{selected=event.notification_id;drawList(events);};
+    list.append(row);
+  }
+  drawDetail(active);
+}
+async function refresh() {
+  if (!token) { $('login').hidden=false; return; }
+  const seq=++requestNumber;
+  const qs=new URLSearchParams({limit:String(size),offset:String(offset),app:$('app').value,state:$('state').value,search:$('search').value});
+  try {
+    const [s,items]=await Promise.all([api('status'),api('notifications?'+qs)]);
+    if(seq!==requestNumber)return;
+    $('login').hidden=true;
+    for(const key of ['total','line','messages','pending','calls']) $(key).textContent=s[key];
+    const cap=s.capture.status;
+    $('capture').className=cap==='active'?'active':'';
+    $('captureText').textContent=({active:'正在擷取',starting:'正在連線',external:'從擷取檔讀取',unavailable:'顯示已存通知'})[cap] || '連線中';
+    $('capture').title=s.capture.detail || '';
+    const mirrorHint={permission:'終端機未獲准讀取 iPhone 轉送來源。',unreadable:'iPhone 轉送檔暫時無法解析。',
+      missing:'這台 Mac 尚未找到 iPhone 轉送索引。',line_unregistered:'iPhone 轉送索引裡尚未找到 LINE。',
+      no_deliveries:'iPhone 已登記 LINE，目前沒有已送達通知檔。',no_previews:'iPhone LINE 檔中目前沒有可辨識的文字預覽。'};
+    alertUser(cap==='unavailable'?'通知來源暫時無法讀取。已儲存的通知仍可查閱。':(mirrorHint[s.capture.mirror] || ''));
+    $('reminderTab').hidden=!s.owner;
+    $('diagnosticsTab').hidden=!s.owner;
+    showKeyBanner(s.reminders);
+    if (s.reminders) showReminderState(s.reminders);
+    drawList(items.notifications);
+    $('pages').hidden=offset===0&&!items.has_more;
+    $('prev').disabled=offset===0;$('next').disabled=!items.has_more;
+    $('page').textContent='第 '+(offset/size+1)+' 頁';
+  } catch(err) {if(seq===requestNumber){showKeyBanner();alertUser(err.message);$('captureText').textContent='尚未連線';$('capture').className='';}}
+}
+const tabs = ['inbox', 'reminder', 'diagnostics', 'api', 'about'];
+let enabledEdited = false;
+function tab(page) {
+  for (const name of tabs) {
+    $(name).hidden = name !== page;
+    $(name+'Tab').removeAttribute('aria-current');
+  }
+  $(page+'Tab').setAttribute('aria-current','page');
+}
+$('inboxTab').onclick=()=>tab('inbox');
+$('apiTab').onclick=()=>tab('api');
+$('aboutTab').onclick=()=>tab('about');
+async function openReminder(focusSip=false) {
+  tab('reminder');
+  try {
+    fillSettings(await api('reminders/settings'));
+    if (focusSip) $('phoneSip').focus();
+  }
+  catch (error) { $('settingsFeedback').textContent=error.message; }
+}
+$('reminderTab').onclick=()=>openReminder();
+$('dialSettings').onclick=()=>openReminder(true);
+$('jumpToKey').onclick=async()=>{
+  await openReminder();
+  $('keyPanel').scrollIntoView({block:'start'});
+};
+async function refreshDiagnostics() {
+  $('recheckDial').disabled = true;
+  $('dialCheckFeedback').textContent = '正在檢查本機設定。';
+  try {
+    const result = await api('reminders/diagnostics');
+    const application = {
+      installed:'已安裝', missing:'在應用程式資料夾找不到 Linphone', unverified:'請在電腦上確認是否安裝',
+    }[result.app.status];
+    const destination = {
+      configured:'已儲存有效格式的手機 SIP 位址', missing:'尚未設定手機 SIP 位址', invalid:'原有 SIP 位址格式有誤，請重新儲存',
+    }[result.destination];
+    const database = {
+      ready:'可讀取', found:'已找到，等候讀取', unavailable:'找不到或無法讀取',
+    }[result.database];
+    const encryption = {
+      none:'未加密', srtp:'SRTP', zrtp:'ZRTP', dtls:'DTLS-SRTP', unknown:'讀不到已儲存的設定',
+    }[result.media.encryption];
+    const mandatory = result.media.mandatory === null ? '讀不到已儲存的設定'
+      : result.media.mandatory ? '已開啟' : '未開啟';
+    const items = [
+      ['Linphone 桌面版', result.app.version ? application + ' · ' + result.app.version : application],
+      ['撥打對象', destination],
+      ['通知觸發條件', result.has_rules ? '已指定 LINE 人員或群組' : '尚未指定 LINE 人員或群組'],
+      ['Linphone 訊息庫', database],
+      ['自動撥號', result.automatic_dial === 'srtp' ? 'Linphone SDK · 強制 SRTP' : 'Linphone 撥號連結'],
+      ['Mac 手動撥號加密', encryption],
+      ['Mac 手動通話強制加密', mandatory],
+    ];
+    const checks = $('dialChecks');
+    checks.replaceChildren(...items.flatMap(([label, value])=>[node('dt', label), node('dd', value)]));
+    checks.hidden = false;
+    $('dialCheckFeedback').textContent = '以上為本機設定。手機的註冊與加密狀態請在手機確認。';
+    showLastDial(result.last_dial);
+  } catch (error) {
+    $('dialChecks').hidden = true;
+    $('dialCheckFeedback').textContent = error.message;
+  } finally {
+    $('recheckDial').disabled = false;
+  }
+}
+function openDiagnostics() {
+  tab('diagnostics');
+  refreshDiagnostics();
+}
+function showLastDial(attempt) {
+  let text = '尚無紀錄';
+  if (attempt) {
+    const state = ({
+      handed_off:'已交給 Linphone，請在通話紀錄確認結果',
+      dialing:'正在進行 SRTP 通話',
+      answered:'已接通 SRTP 通話',
+      no_answer:'有響鈴，未接聽',
+      rejected:'電話遭拒絕（SIP 488），請確認手機啟用 SRTP',
+      cancelled:'已取消撥號',
+      failed:'撥號失敗，請檢查 Linphone 安裝與預設帳號',
+    })[attempt.result];
+    text = stamp(attempt.at * 1000) + ' · ' + state;
+  }
+  if ($('lastDial').textContent !== text) $('lastDial').textContent = text;
+}
+$('diagnosticsTab').onclick = openDiagnostics;
+$('dialHelp').onclick = openDiagnostics;
+$('recheckDial').onclick = refreshDiagnostics;
+const resultNames = {
+  off:'提醒已關閉', waiting:'等待新通知', countdown:'正在收集同一對象或群組的通知',
+  batch_expired:'已超過這批通知的送審時間', dialed:'已交給 Linphone 撥號',
+  dialing:'正在進行 SRTP 通話', call_answered:'已接通 SRTP 通話', call_no_answer:'有響鈴，未接聽',
+  call_rejected:'Linphone 拒絕通話（SIP 488）', call_cancelled:'已取消撥號',
+  call_error:'Linphone 撥號失敗', call_failed:'Linphone 撥號失敗', cooldown:'冷靜期內，新通知已合併',
+  remote_on:'手機已開啟提醒', remote_off:'手機已關閉提醒', control_error:'手機指令無法儲存',
+  ai_reviewing:'AI 審核中', ai_declined:'AI 未核准撥號', ai_error:'AI 審核失敗',
+  key_locked:'AI 金鑰尚未解鎖', budget_exceeded:'這一批預估超過月預算，已略過送審',
+  ai_busy:'AI 工作已滿，這批未送審',
+};
+function showReminderState(state) {
+  const u = state.usage;
+  if (u) {
+    let summary = '暫時無法讀取本機用量。';
+    if (!u.error) {
+      const amount = (n) => n.toLocaleString('en-US', {maximumFractionDigits:6});
+      summary = u.month+' 用量：輸入 '+amount(u.inputs)+'、輸出 '+amount(u.outputs)+' tokens。依送審時單價估算 US$'+amount(u.spent)+'。';
+      if (u.unpriced) summary += ' 其中 '+amount(u.unpriced)+' tokens 送審時未填單價。';
+      if (u.outstanding) summary += ' '+u.outstanding+' 筆費用待確認，預留 US$'+amount(u.reserved)+'。';
+      if (u.budget && u.spent + u.reserved >= u.budget * 0.8) summary += ' 已達每月預算的 80% 或以上。';
+    }
+    $('usageState').textContent = summary;
+  }
+  const text = resultNames[state.result] || '正在啟動';
+  $('reminderState').textContent = state.pending ? text + '（'+state.pending+' 批）' : text;
+  const aiVerdict = $('aiVerdict');
+  const aiError = state.last_ai_error;
+  aiVerdict.hidden = !aiError && typeof state.last_verdict !== 'boolean';
+  if (aiError) {
+    aiVerdict.textContent = stamp(aiError.at * 1000) + ' · 審核失敗。' + aiError.message;
+  } else {
+    aiVerdict.textContent = state.last_verdict ? '最近審核：是，需即時處理' : '最近審核：否，無須即時處理';
+  }
+  if (!enabledEdited) $('reminderEnabled').checked=state.enabled;
+  $('controlState').textContent = ({
+    ready:'Linphone 訊息庫可讀取', unavailable:'找不到或無法讀取 Linphone 訊息庫', starting:'正在連接 Linphone 訊息',
+  })[state.control] || '';
+  const reply = {
+    busy:'手機指令已處理，回覆佇列已滿', sending:'正在傳送 Linphone 回覆', accepted:'Linphone 伺服器已接受回覆',
+    failed:'Linphone 未確認回覆，請查看手機對話', unsupported:'此系統未提供 Linphone 自動回覆',
+  }[state.control_reply];
+  $('controlReplyState').hidden = !reply;
+  $('controlReplyState').textContent = reply || '';
+  showLastDial(state.last_dial);
+}
+function appendCallMode(container, policy) {
+  const label = $('callMode').content.firstElementChild.cloneNode(true);
+  label.querySelector('select').value = policy.call_mode ?? 'off';
+  container.append(label);
+}
+function appendRuleTiming(row, policy, inheritance) {
+  const timing = $('ruleTiming').content.firstElementChild.cloneNode(true);
+  timing.querySelector('.timing-inheritance').textContent = inheritance;
+  timing.querySelector('.timing-delay').value = policy.delay_seconds ?? '';
+  timing.querySelector('.timing-poll').value = policy.poll_seconds ?? '';
+  row.append(timing);
+}
+function appendMember(list, name='', policy={}) {
+  const row = $('groupMemberRule').content.firstElementChild.cloneNode(true);
+  const nameInput = row.querySelector('.member-name');
+  nameInput.value = name;
+  appendCallMode(row.querySelector('.member-mode'), policy);
+  row.querySelector('.member-prompt').value = policy.prompt || '';
+  appendRuleTiming(row, policy, '留空沿用所屬群組的時間設定。');
+  row.querySelector('.remove-member').onclick = () => row.remove();
+  list.append(row);
+  return nameInput;
+}
+function fillGroupProfile(container, policy={}) {
+  const profile = $('groupProfile').content.firstElementChild.cloneNode(true);
+  const group = profile.querySelector('.group-enabled');
+  const members = profile.querySelector('.members-enabled');
+  const groupFields = profile.querySelector('.group-fields');
+  const memberFields = profile.querySelector('.member-fields');
+  const list = profile.querySelector('.member-list');
+  group.checked = policy.group_enabled ?? false;
+  members.checked = policy.members_enabled ?? !!Object.keys(policy.members || {}).length;
+  appendCallMode(groupFields, policy);
+  for (const [name, member] of Object.entries(policy.members || {})) appendMember(list, name, member);
+  group.onchange = () => {groupFields.disabled = !group.checked;};
+  group.onchange();
+  memberFields.disabled = !members.checked;
+  members.onchange = () => {
+    memberFields.disabled = !members.checked;
+    if (members.checked && !list.children.length) appendMember(list).focus();
+  };
+  profile.querySelector('.add-member').onclick = () => appendMember(list).focus();
+  container.append(profile);
+}
+function fillGroupOptions(row, policy) {
+  row.querySelector('.person-mode').hidden = true;
+  const dayProfile = row.querySelector('.day-profile');
+  dayProfile.hidden = false;
+  fillGroupProfile(dayProfile, policy);
+  const options = row.querySelector('.group-options');
+  const schedule = policy.schedule;
+  const toggle = options.querySelector('.schedule-enabled');
+  const fieldset = options.querySelector('.schedule-settings');
+  fillGroupProfile(options.querySelector('.schedule-profile'), schedule);
+  toggle.checked = !!schedule;
+  if (schedule) {
+    options.open = true;
+    options.querySelector('.schedule-start').value = schedule.start;
+    options.querySelector('.schedule-end').value = schedule.end;
+  }
+  toggle.onchange = () => {fieldset.disabled = fieldset.hidden = !toggle.checked;};
+  toggle.onchange();
+  options.hidden = false;
+}
+function appendRule(list, label, name='', prompt='', policy={}) {
+  const row = $('notificationRule').content.firstElementChild.cloneNode(true);
+  const nameInput = row.querySelector('.rule-name');
+  row.querySelector('.rule-name-label').textContent = label;
+  nameInput.value = name;
+  row.querySelector('.rule-prompt').value = prompt;
+  row.querySelector('.remove-rule').onclick = () => row.remove();
+  if (list === 'groupRules') fillGroupOptions(row, policy);
+  else appendCallMode(row.querySelector('.person-mode'), policy);
+  appendRuleTiming(row, policy, '留空沿用上方的共用預設。');
+  $(list).append(row);
+  return nameInput;
+}
+function fillRules(list, label, names, prompts, policies) {
+  $(list).replaceChildren();
+  for (const name of names) {
+    const prompt = Object.hasOwn(prompts, name) ? prompts[name] : '';
+    appendRule(list, label, name, prompt, policies[name]);
+  }
+}
+function readRuleTiming(row) {
+  const timing = row.querySelector(':scope > .rule-timing');
+  const overrides = {};
+  for (const [field, selector] of [['delay_seconds', '.timing-delay'], ['poll_seconds', '.timing-poll']]) {
+    const input = timing.querySelector(selector);
+    if (input.value !== '') overrides[field] = Number(input.value);
+  }
+  return overrides;
+}
+function readMembers(list, enabled) {
+  const entries = Array.from(list.children, row => [
+    row.querySelector('.member-name').value.trim(),
+    {call_mode:row.querySelector('.call-mode').value, ...readRuleTiming(row), prompt:row.querySelector('.member-prompt').value.trim()},
+  ]).filter(([name]) => enabled || name);
+  const names = entries.map(([name]) => name);
+  if (names.includes('') || new Set(names).size !== names.length) {
+    throw new Error('請填寫完整的群組傳訊者名稱，同一時段不可重複。');
+  }
+  return Object.fromEntries(entries);
+}
+function readGroupProfile(container) {
+  const membersEnabled = container.querySelector('.members-enabled').checked;
+  return {
+    call_mode:container.querySelector('.group-fields .call-mode').value,
+    group_enabled:container.querySelector('.group-enabled').checked,
+    members_enabled:membersEnabled,
+    members:readMembers(container.querySelector('.member-list'), membersEnabled),
+  };
+}
+function readGroupPolicy(row) {
+  const policy = readGroupProfile(row.querySelector('.day-profile'));
+  if (row.querySelector('.schedule-enabled').checked) {
+    policy.schedule = {
+      ...readGroupProfile(row.querySelector('.schedule-profile')),
+      start:row.querySelector('.schedule-start').value,
+      end:row.querySelector('.schedule-end').value,
+    };
+  }
+  return policy;
+}
+function readRules(list) {
+  const rules = Array.from($(list).children, row => [
+    row.querySelector('.rule-name').value.trim(),
+    row.querySelector('.rule-prompt').value.trim(),
+    {...(list === 'groupRules' ? readGroupPolicy(row) : {call_mode:row.querySelector('.call-mode').value}), ...readRuleTiming(row)},
+  ]);
+  if (rules.some(([name]) => !name)) throw new Error('請填寫完整的 LINE 人員或群組名稱。');
+  const names = rules.map(([name]) => name);
+  if (new Set(names).size !== names.length) throw new Error('同一類型的 LINE 名稱只能設定一次。');
+  return [names, Object.fromEntries(rules.filter(([, prompt]) => prompt).map(([name, prompt])=>[name, prompt])),
+    Object.fromEntries(rules.map(([name, , policy])=>[name, policy]))];
+}
+function fillPreferences(s) {
+  enabledEdited=false;
+  $('reminderEnabled').checked=s.enabled;
+  fillRules('senderRules', 'LINE 人員名稱', s.senders, s.sender_prompts, s.sender_policies);
+  fillRules('groupRules', 'LINE 群組名稱', s.groups, s.group_prompts, s.group_policies);
+  $('phoneName').value=s.phone_name;
+  $('phoneSip').value=s.phone_sip;
+  $('desktopSip').value=s.desktop_sip;
+  $('callDelay').value=s.delay_seconds;
+  $('callCooldown').value=s.cooldown_seconds;
+  $('aiEnabled').checked=s.ai_enabled;
+  $('aiModel').value=s.ai_model;
+  $('aiRule').value=s.ai_rule;
+  $('pollSeconds').value=s.poll_seconds;
+  $('monthlyBudget').value=s.monthly_budget;
+  $('inputPrice').value=s.input_price;
+  $('outputPrice').value=s.output_price;
+}
+function fillSettings(result) {
+  fillPreferences(result.settings);
+  $('defaultPromptPreview').textContent=result.default_rule;
+  showKeyState(result);
+  showReminderState(result);
+}
+function showKeyBanner(state) {
+  const banner=$('keyBanner');
+  const aiEnabled=state?.ai_enabled;
+  banner.hidden=!state?.key_supported || typeof aiEnabled !== 'boolean';
+  if (banner.hidden) return;
+  const mode=state.key_unlocked ? 'unlocked' : aiEnabled ? 'locked' : 'off';
+  const message={
+    locked:'OpenAI 金鑰尚未解鎖。每次重新啟動程式後，都要解鎖一次才能使用 AI 審核。',
+    unlocked:'OpenAI 金鑰已解鎖',
+    off:'OpenAI 審核未啟用',
+  }[mode];
+  banner.dataset.state=mode;
+  $('jumpToKey').hidden=mode !== 'locked';
+  const text=$('keyBannerText');
+  if (text.textContent !== message) text.textContent=message;
+}
+function showKeyState(result) {
+  showKeyBanner(result);
+  $('keyForm').querySelectorAll('input, button').forEach(el=>{el.disabled=!result.key_supported;});
+  $('unlockKey').disabled = !result.key_supported || !result.settings?.ai_enabled || result.key_saved === false || result.key_unlocked;
+  $('lockKey').disabled = !result.key_unlocked;
+  $('deleteKey').disabled = !result.key_supported || result.key_saved === false;
+  $('keyState').textContent = !result.key_supported ? '此系統尚未接入金鑰儲存。'
+    : result.key_unlocked ? '本次執行已解鎖。'
+    : result.key_saved === null ? '目前無法查詢鑰匙圈。'
+    : !result.key_saved ? '尚未儲存金鑰。'
+    : result.settings?.ai_enabled ? '金鑰已儲存。請按「解鎖金鑰」。'
+    : '金鑰已儲存。請勾選上方的「允許這台電腦使用 OpenAI 審核」，再到頁面底部按「儲存提醒設定」。';
+}
+$('addSender').onclick=()=>appendRule('senderRules', 'LINE 人員名稱').focus();
+$('addGroup').onclick=()=>appendRule('groupRules', 'LINE 群組名稱').focus();
+$('resetPrompt').onclick=()=>{$('aiRule').value='';$('aiRule').focus();};
+$('reminderEnabled').onchange=()=>{enabledEdited=true;};
+$('reminder').addEventListener('invalid', e=>{
+  const field=e.target;
+  const form=$('reminderForm');
+  if (field.form !== form) return;
+  const firstInvalid=Array.from(form.elements).find(control=>control.willValidate && !control.validity.valid);
+  if (field !== firstInvalid) return;
+  let details=field.closest('details:not([open])');
+  while (details) {
+    details.open=true;
+    details=details.parentElement.closest('details:not([open])');
+  }
+  const label=field.labels?.[0]?.textContent.trim();
+  $('settingsFeedback').textContent=label ? `請檢查「${label}」。${field.validationMessage}` : field.validationMessage;
+}, true);
+$('reminderForm').onsubmit=async e=>{
+  e.preventDefault();
+  const button=e.submitter;
+  button.disabled=true;
+  $('settingsFeedback').textContent='正在儲存提醒設定。';
+  try {
+    const [senders, sender_prompts, sender_policies] = readRules('senderRules');
+    const [groups, group_prompts, group_policies] = readRules('groupRules');
+    const data={
+      enabled:$('reminderEnabled').checked, senders, sender_prompts, sender_policies,
+      groups, group_prompts, group_policies,
+      phone_name:$('phoneName').value, desktop_sip:$('desktopSip').value, phone_sip:$('phoneSip').value, delay_seconds:Number($('callDelay').value),
+      cooldown_seconds:Number($('callCooldown').value),
+      ai_enabled:$('aiEnabled').checked,
+      ai_model:$('aiModel').value, ai_rule:$('aiRule').value, poll_seconds:Number($('pollSeconds').value),
+      monthly_budget:Number($('monthlyBudget').value), input_price:Number($('inputPrice').value),
+      output_price:Number($('outputPrice').value),
+    };
+    const result=await api('reminders/settings','POST',data);
+    ++requestNumber;
+    fillSettings(result);
+    $('settingsFeedback').textContent='已儲存設定。';
+  } catch (error) { $('settingsFeedback').textContent=error.message; }
+  finally { button.disabled=false; }
+};
+$('exportRules').onclick = async () => {
+  try {
+    const {settings} = await api('reminders/settings');
+    const blob = new Blob([JSON.stringify(settings, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'reminder_settings.private.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { $('settingsFeedback').textContent=error.message; }
+};
+$('importRules').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 1048576) throw new Error('設定檔超過 1 MiB。');
+    const validated = await api('reminders/settings/preview','POST',JSON.parse(await file.text()));
+    fillPreferences(validated);
+    enabledEdited = true;
+    $('settingsFeedback').textContent='已載入預覽。核對電話提醒開關與手機帳號後，按「儲存提醒設定」套用。';
+  } catch (error) { $('settingsFeedback').textContent=error.message; }
+  finally { e.target.value=''; }
+};
+async function manageKey(action) {
+  const data={action};
+  if (action==='save') data.key=$('openAiKey').value.trim();
+  $('openAiKey').value='';
+  const inputs=$('keyForm').querySelectorAll('input, button');
+  inputs.forEach(el=>{el.disabled=true;});
+  $('keyState').textContent=action==='unlock' ? '請回應 macOS 鑰匙圈對話框。' : '正在處理金鑰。';
+  try {
+    const result=await api('reminders/key','POST',data);
+    ++requestNumber;
+    showKeyState(result);
+  }
+  catch (error) {
+    inputs.forEach(el=>{el.disabled=false;});
+    $('keyState').textContent=error.message;
+  }
+}
+$('keyForm').onsubmit=e=>{e.preventDefault();manageKey('save');};
+$('unlockKey').onclick=()=>manageKey('unlock');
+$('lockKey').onclick=()=>manageKey('lock');
+$('deleteKey').onclick=()=>manageKey('delete');
+$('refresh').onclick=refresh;
+for(const id of ['app','state'])$(id).onchange=()=>{offset=0;refresh();};
+$('search').oninput=()=>{offset=0;clearTimeout(delay);delay=setTimeout(refresh,180);};
+$('prev').onclick=()=>{offset=Math.max(0,offset-size);refresh();};$('next').onclick=()=>{offset+=size;refresh();};
+$('login').onsubmit=e=>{e.preventDefault();token=$('tokenInput').value.trim();sessionStorage.setItem('line_unreadcall_session',token);$('tokenInput').value='';refresh();};
+$('apiUrl').textContent=location.origin+'/api/v1';
+async function copyValue(isKey) {
+  try {
+    const value=isKey?(await api('local-key','POST',{})).token:$('apiUrl').textContent;
+    await navigator.clipboard.writeText(value);$('copyState').textContent=isKey?'金鑰已複製。':'位址已複製。';
+  } catch { $('copyState').textContent=isKey?'請從「資料／憑證／local-api.token」取得唯讀金鑰。':'請選取上方位址並複製。'; }
+}
+$('copyKey').onclick=()=>copyValue(true);$('copyUrl').onclick=()=>copyValue(false);
+refresh();setInterval(()=>{if(!document.hidden)refresh();},5000);

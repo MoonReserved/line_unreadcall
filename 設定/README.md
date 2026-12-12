@@ -1,0 +1,32 @@
+# 電話提醒設定
+
+平常請在瀏覽器選 **電話提醒**，修改後按 **儲存提醒設定**。需要手動編輯時，先停止程式，再開啟這裡的 `reminder_settings.json`。移到新電腦可沿用這個檔，或參考 [reminder_settings.example.json](reminder_settings.example.json) 重新設定。
+
+| 欄位 | 用途 |
+| --- | --- |
+| `enabled` | 電話提醒開關。手機發出的 Linphone 開關指令也會儲存到這裡。 |
+| `senders` | LINE 指定人員清單，與通知的來訊者完整比對。 |
+| `desktop_sip` | 選填的桌面 Linphone 接收帳號，與手機帳號同時比對。 |
+| `poll_seconds` | 檢查新通知的共用間隔，可填 1 至 5 秒，預設 1 秒。 |
+| `input_price`、`output_price` | 每百萬 tokens 的美元單價，最多六位小數。使用預設模型時，舊設定的兩個 0 會帶入標準文字費率，輸入 0.10、輸出 0.50。其他模型的單價須自行填寫。實際費用以 [OpenAI 官方價格公告](https://developers.openai.com/api/docs/pricing) 為準。 |
+| `monthly_budget` | 此安裝每月可預留的美元總額，0 代表停用上限。 |
+| `groups` | LINE 群組清單。人員和群組同時符合時，優先使用群組規則。 |
+| `phone_name` | 介面顯示的手機名稱。 |
+| `phone_sip` | 手機在 Linphone 的完整 SIP 位址，也是接收遙控時比對的帳號。可在網頁的「撥號診斷」確認已儲存的設定。 |
+| `delay_seconds` | AI 收集通知的共用時間，可填 5 至 300 秒，預設 30 秒。 |
+| `cooldown_seconds` | 撥號冷靜期，預設 120 秒，可填 5 至 3600。所有對象共用，從嘗試撥號時起算。期間的新通知會留在收件匣。 |
+| `ai_enabled` | 允許此電腦執行設有 AI 審核的規則。送審仍須解鎖金鑰。 |
+| `ai_model` | AI 審核的模型，預設為 `gpt-6-luna`。載入舊設定時，已退役的 `gpt-5-mini` 及其快照會套用新版預設。 |
+| `ai_rule` | 網頁自訂的共用判定提示詞。留空時使用 [共用預設審核提示詞.txt](共用預設審核提示詞.txt)。 |
+| `sender_prompts` | 個別人員的提示詞，以人員名稱為鍵。 |
+| `group_prompts` | 個別群組的提示詞，以群組名稱為鍵。 |
+| `sender_policies` | 每位指定人員使用單一 `call_mode`。可填 `immediate`（接到就打）、`ai`（AI 審核判斷撥打）或 `off`（不撥打）。 |
+| `group_policies` | 每個群組時段以 `group_enabled` 控制整個群組的通知，以 `members_enabled` 控制個別傳訊者。群組與各傳訊者分別用 `call_mode` 選一種撥號方式。個別設定放在 `members`，以傳訊者完整顯示名稱為鍵，可另填 `prompt`。選填的 `schedule` 含 `start`、`end` 及自己的一套設定。 |
+
+同一群組按通知時間選擇日常或排程規則。個別傳訊者開啟且姓名符合時，優先使用個別設定。其餘通知在整個群組開啟時套用群組設定。舊設定依原本的群組通知選項與傳訊者名單決定兩個開關。傳訊者提示詞留空時，依序套用群組提示詞、共用自訂提示詞或共用預設提示詞。
+
+`delay_seconds` 與 `poll_seconds` 可分別填在各指定人員、各群組或群內 `members` 的個別規則。省略時逐欄繼承，群內傳訊者先看所屬群組，再看共用預設。群組的兩欄同時適用於日常和排程時段。
+
+**OpenAI 金鑰**在瀏覽器的「OpenAI 金鑰」區塊新增、刪除或解鎖，實際存於 macOS 鑰匙圈。
+
+`machine.example.json` 是各電腦來源路徑的範例。建立同資料夾的 `machine.local.json` 後可指定 `db`（Mac 通知中心 SQLite）、`mirror_dir`（iPhone 轉送目錄）、`notification_feed`（使用可攜 JSON 來源）和 `linphone_db`。請填入相對於這份 JSON 的路徑，例如 `../資料/來源/feed.json`。留白時使用系統預設。設定網頁的匯出功能只匯出提醒規則、帳號與計價設定。

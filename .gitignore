@@ -1,0 +1,47 @@
+# Root is an allow-list so copied profiles, exports, archives and logs stay private.
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/agent.md
+!/一鍵啟動.command
+!/程式/
+!/測試/
+!/工具/
+!/設定/
+
+# Runtime data and secrets in any supported layout.
+資料/
+*.sqlite*
+*.db
+*.db-*
+*.token
+*.key
+*.pem
+*.p12
+*.pfx
+*.keychain*
+.env
+.env.*
+linphonerc*
+*.log
+*.log.*
+*.zip
+*.bak
+*.json
+*.json.*
+*.jsonl
+*.jsonl.*
+*.ndjson
+*.ndjson.*
+!程式/line_unreadcall/web/openapi.json
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Only these four configuration files are distributable.
+/設定/*
+!/設定/README.md
+!/設定/reminder_settings.example.json
+!/設定/machine.example.json
+!/設定/共用預設審核提示詞.txt
