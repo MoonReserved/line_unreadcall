@@ -14,9 +14,10 @@ from enum import IntEnum
 from pathlib import Path
 
 from ..notifications.source_sqlite import snapshot, source_version
+from ..machine import windows_local
 from ..paths import LOCAL_API_TOKEN, PROGRAM_DIR, ROOT
 from .reminder_config import sip_address
-from .linphone_install import verified_frameworks
+from .linphone_install import verified_frameworks, windows_executable
 
 COMMANDS = {'提醒開啟': True, '提醒關閉': False}
 REPLY_PREFIX = '【LINE 提醒】'
@@ -51,7 +52,7 @@ def default_db():
     if sys.platform == 'darwin':
         root = Path.home() / 'Library/Application Support'
     elif sys.platform == 'win32':
-        root = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local'))
+        root = windows_local()
     else:
         root = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
     return root / 'linphone/linphone.db'
@@ -189,7 +190,11 @@ class Linphone:
             return 'dialing'
         uri = 'sip-linphone:' + address.removeprefix('sip:') + '?linphone-action=call'
         if sys.platform == 'win32':
-            os.startfile(uri)
+            binary = windows_executable()
+            if binary is None:
+                raise FileNotFoundError('請先在 Program Files 安裝 Linphone 桌面版')
+            subprocess.Popen([str(binary), uri], cwd=binary.parent, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             subprocess.run(['xdg-open', uri], check=True, timeout=8, capture_output=True)
         return 'handed_off'

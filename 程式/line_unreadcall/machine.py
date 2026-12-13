@@ -2,9 +2,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
 """Resolve machine-specific, read-only input paths independently of reminder rules."""
 import json
+import os
 from pathlib import Path, PureWindowsPath
 
 SOURCE_FIELDS = ('db', 'mirror_dir', 'notification_feed', 'linphone_db')
+
+
+def windows_local():
+    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+
+
+def windows_notifications_db():
+    return windows_local() / 'Microsoft/Windows/Notifications/wpndatabase.db'
 
 
 def read_sources(path):

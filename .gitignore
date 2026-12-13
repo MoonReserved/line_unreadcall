@@ -1,10 +1,12 @@
 # Root is an allow-list so copied profiles, exports, archives and logs stay private.
 /*
 !/.gitignore
+!/.gitattributes
 !/LICENSE
 !/README.md
 !/agent.md
 !/一鍵啟動.command
+!/一鍵啟動.cmd
 !/程式/
 !/測試/
 !/工具/
@@ -17,6 +19,7 @@
 *.db
 *.db-*
 *.token
+*.dpapi
 *.key
 *.pem
 *.p12

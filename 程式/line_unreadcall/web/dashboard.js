@@ -52,7 +52,7 @@ function drawDetail(event) {
   const dl = node('dl',null,'metadata');
   const titleOnly = !event.sender && !event.conversation && Boolean(event.title?.trim());
   const contact = titleOnly ? ['通知顯示名稱', event.title] : ['來訊者', event.sender || '通知未明確指出'];
-  const pairs = [['通知時間',stamp(event.time)],['通知來源',({iphone_mirror:'iPhone 轉送', mac_notification_center:'Mac 通知中心', read_only_feed:'唯讀訊息來源'})[event.source]],contact,
+  const pairs = [['通知時間',stamp(event.time)],['通知來源',({iphone_mirror:'iPhone 轉送', mac_notification_center:'Mac 通知中心', windows_notification_center:'Windows 通知中心', read_only_feed:'唯讀訊息來源'})[event.source]],contact,
     ['辨識依據',event.sender_source],['對話或群組',event.conversation],['原始標題',titleOnly ? null : event.title],
     ['副標題',event.subtitle],['App 識別碼',event.app_id]];
   pairs.forEach(([name,val])=>{if(val)dl.append(node('dt',name),node('dd',val));});
@@ -98,7 +98,12 @@ async function refresh() {
     const mirrorHint={permission:'終端機未獲准讀取 iPhone 轉送來源。',unreadable:'iPhone 轉送檔暫時無法解析。',
       missing:'這台 Mac 尚未找到 iPhone 轉送索引。',line_unregistered:'iPhone 轉送索引裡尚未找到 LINE。',
       no_deliveries:'iPhone 已登記 LINE，目前沒有已送達通知檔。',no_previews:'iPhone LINE 檔中目前沒有可辨識的文字預覽。'};
-    alertUser(cap==='unavailable'?'通知來源暫時無法讀取。已儲存的通知仍可查閱。':(mirrorHint[s.capture.mirror] || ''));
+    const windows = s.capture.source==='windows_notification_center';
+    if (windows && cap==='active') $('captureText').textContent=s.capture.detail ? '等待 LINE 通知' : '正在擷取 Windows 通知';
+    $('captureHint').hidden=!(windows && cap==='active' && s.capture.detail);
+    $('captureHint').textContent=$('captureHint').hidden ? '' : s.capture.detail;
+    const unavailable=windows ? s.capture.detail : '通知來源暫時無法讀取。已儲存的通知仍可查閱。';
+    alertUser(cap==='unavailable' ? unavailable : (mirrorHint[s.capture.mirror] || ''));
     $('reminderTab').hidden=!s.owner;
     $('diagnosticsTab').hidden=!s.owner;
     showCompatBanner(s.reminders);
@@ -158,7 +163,7 @@ async function refreshDiagnostics() {
   try {
     const result = await api('reminders/diagnostics');
     const application = {
-      installed:'已安裝', missing:'在應用程式資料夾找不到 Linphone', unverified:'請在電腦上確認是否安裝',
+      installed:'已安裝', missing:'找不到 Linphone，請安裝官方桌面版並登入', unverified:'請在電腦上確認是否安裝',
     }[result.app.status];
     const destination = {
       configured:'已儲存有效格式的手機 SIP 位址', missing:'尚未設定手機 SIP 位址', invalid:'原有 SIP 位址格式有誤，請重新儲存',
@@ -177,9 +182,9 @@ async function refreshDiagnostics() {
       ['撥打對象', destination],
       ['通知觸發條件', result.has_rules ? '已指定 LINE 人員或群組' : '尚未指定 LINE 人員或群組'],
       ['Linphone 訊息庫', database],
-      ['自動撥號', result.automatic_dial === 'srtp' ? 'Linphone SDK · 強制 SRTP' : 'Linphone 撥號連結'],
-      ['Mac 手動撥號加密', encryption],
-      ['Mac 手動通話強制加密', mandatory],
+      ['自動撥號', result.app.status === 'missing' ? '無法撥號，收件匣仍可使用' : result.automatic_dial === 'srtp' ? 'Linphone SDK · 強制 SRTP' : 'Linphone 桌面版撥號連結'],
+      ['桌面版通話加密', encryption],
+      ['桌面版強制加密', mandatory],
     ];
     const checks = $('dialChecks');
     checks.replaceChildren(...items.flatMap(([label, value])=>[node('dt', label), node('dd', value)]));
@@ -707,7 +712,7 @@ function showKeyState(result) {
   $('deleteKey').disabled = !result.key_supported || result.key_saved === false;
   $('keyState').textContent = !result.key_supported ? '此系統尚未接入金鑰儲存。'
     : result.key_unlocked ? '本次執行已解鎖。'
-    : result.key_saved === null ? '目前無法查詢鑰匙圈。'
+    : result.key_saved === null ? '目前無法查詢金鑰。'
     : !result.key_saved ? '尚未儲存金鑰。'
     : result.settings?.ai_enabled ? '金鑰已儲存。請按「解鎖金鑰」。'
     : '金鑰已儲存。請勾選上方的「允許這台電腦使用 OpenAI 審核」，再到頁面底部按「儲存提醒設定」。';
@@ -898,7 +903,7 @@ async function manageKey(action) {
   $('openAiKey').value='';
   const inputs=$('keyForm').querySelectorAll('input, button');
   inputs.forEach(el=>{el.disabled=true;});
-  $('keyState').textContent=action==='unlock' ? '請回應 macOS 鑰匙圈對話框。' : '正在處理金鑰。';
+  $('keyState').textContent=action==='unlock' ? '正在解鎖金鑰。若出現鑰匙圈對話框，請選「允許一次」。' : '正在處理金鑰。';
   try {
     const result=await api('reminders/key','POST',data);
     ++requestNumber;

@@ -5,11 +5,11 @@ import argparse
 import os
 import tempfile
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 FILES = {
-    '': ['.gitignore', 'LICENSE', 'README.md', 'agent.md', '一鍵啟動.command'],
+    '': ['.gitattributes', '.gitignore', 'LICENSE', 'README.md', 'agent.md', '一鍵啟動.command', '一鍵啟動.cmd'],
     '設定': ['README.md', 'reminder_settings.example.json', 'machine.example.json', '共用預設審核提示詞.txt'],
     '工具': ['執行測試.command', 'Windows啟動.cmd'],
     '工具/移機': ['建立移機包.py'],
@@ -20,13 +20,14 @@ FILES = {
     '程式/line_unreadcall/alerts': ['__init__.py', 'ai_review.py', 'keychain.py', 'keyword_logic.py', 'usage.py',
                              'linphone_adapter.py', 'linphone_call.py', 'linphone_diagnostics.py',
                              'linphone_install.py', 'linphone_reply.py', 'linphone_sdk.py', 'reminder_config.py',
-                             'reminders.py'],
+                             'reminders.py', 'windows_vault.py'],
     '程式/line_unreadcall/notifications': ['__init__.py', 'capture_notifications.py', 'iphone_notifications.py',
-                                    'line_watch.py', 'notification_source.py', 'source_sqlite.py'],
+                                    'line_watch.py', 'notification_source.py', 'source_sqlite.py',
+                                    'windows_notifications.py'],
     '程式/line_unreadcall/web': ['dashboard.html', 'dashboard.css', 'dashboard.js', 'openapi.json'],
     '測試': ['test_iphone_notifications.py', 'test_legacy_layout.py', 'test_line_watch.py',
              'test_linphone_diagnostics.py', 'test_linphone_reply.py', 'test_reminders.py',
-             'test_review_api.py', 'test_usage_portability.py'],
+             'test_review_api.py', 'test_usage_portability.py', 'test_windows.py'],
 }
 
 
@@ -44,7 +45,15 @@ def build(destination):
                     source = ROOT / relative
                     if source.resolve() != source or not source.is_file():
                         raise ValueError(f'封裝來源必須是專案內的一般檔案：{relative}')
-                    archive.write(source, Path(ROOT.name) / relative)
+                    entry = Path(ROOT.name) / relative
+                    if source.suffix == '.command':
+                        # Preserve executable Mac launchers even when building from Windows.
+                        info = ZipInfo.from_file(source, entry)
+                        info.create_system = 3
+                        info.external_attr = 0o100755 << 16
+                        archive.writestr(info, source.read_bytes().replace(b'\r\n', b'\n'), ZIP_DEFLATED)
+                    else:
+                        archive.write(source, entry)
         with ZipFile(temp) as archive:
             if archive.testzip() is not None:
                 raise ValueError('移機包完整性檢查失敗')
