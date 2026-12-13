@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 
+from . import reminder_history
 from .notifications.capture_notifications import prepare_archive
 from .notifications.line_watch import MAC_LINE_ID, complete_mac_line_names
 from .notifications.source_sqlite import open_readonly
@@ -25,6 +26,18 @@ FROM notifications n JOIN review_queue q USING(event_key)
 """
 READ_STATE = "CASE WHEN q.state='claimed' AND q.lease_until<=? THEN 'pending' ELSE q.state END"
 SELECT_INBOX = SELECT_EVENT.replace('q.revision, q.state,', f'q.revision, {READ_STATE} AS state,')
+TRIGGER_FILTERS = {
+    'keyword': ('keyword',), 'sender': ('sender', 'member'), 'group': ('group',),
+    'ai_approved': ('ai_approved',),
+}
+OUTCOME_FILTERS = {
+    'ai_collecting': ('ai_collecting',), 'ai_reviewing': ('ai_reviewing',),
+    'ai_declined': ('ai_declined',), 'dialing': ('dialing',),
+    'dialed': ('answered', 'no_answer'), 'cooldown': ('cooldown',),
+    'call_busy': ('call_busy',), 'call_error': ('failed', 'rejected', 'cancelled'),
+    'ai_error': ('key_locked', 'budget_exceeded', 'ai_busy', 'ai_error', 'batch_expired'),
+    'skipped': ('off', 'no_match', 'rule_off', 'ai_off', 'expired', 'ai_cancelled', 'interrupted'),
+}
 
 
 class APIError(Exception):
@@ -42,13 +55,15 @@ def initialize(path):
                 event_key TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1,
                 state TEXT NOT NULL DEFAULT 'pending', claim_token TEXT, lease_until REAL,
                 decision TEXT, reason TEXT, reviewed_at TEXT)""")
+            reminder_history.initialize(db)
             db.execute("""CREATE TRIGGER IF NOT EXISTS enqueue_notification AFTER INSERT ON notifications
                 BEGIN INSERT OR IGNORE INTO review_queue(event_key) VALUES (NEW.event_key); END""")
             changed = ' OR '.join('OLD.' + f + ' IS NOT NEW.' + f for f in REVIEW_FIELDS)
             db.execute('DROP TRIGGER IF EXISTS recheck_notification')
             db.execute("""CREATE TRIGGER recheck_notification AFTER UPDATE ON notifications
                 WHEN """ + changed + """ BEGIN UPDATE review_queue SET revision=revision+1, state='pending',
-                    claim_token=NULL, lease_until=NULL, decision=NULL, reason=NULL, reviewed_at=NULL
+                    claim_token=NULL, lease_until=NULL, decision=NULL, reason=NULL, reviewed_at=NULL,
+                    reminder_state=NULL, reminder_trigger=NULL, reminder_id=NULL
                     WHERE event_key=NEW.event_key; END""")
             db.execute('INSERT OR IGNORE INTO review_queue(event_key) SELECT event_key FROM notifications')
 
@@ -85,8 +100,8 @@ def expire(db, now):
                   WHERE state='claimed' AND lease_until<=?""", (now,))
 
 
-def inbox(db, params):
-    if set(params) - {'limit', 'offset', 'app', 'state', 'search'}:
+def inbox(db, params, *, include_reminders=True):
+    if set(params) - {'limit', 'offset', 'app', 'state', 'search', 'reminder'}:
         raise APIError(400, '未知的查詢欄位')
     app = app_filter(params.get('app'))
     state = params.get('state')
@@ -96,6 +111,25 @@ def inbox(db, params):
     offset = integer(params.get('offset', 0), 'offset', 0, 2147483647)
     now = time.time()
     clauses, args = [], [now]
+    has_history = include_reminders and reminder_history.available(db)
+    query = SELECT_INBOX
+    if include_reminders:
+        fields = ('q.reminder_state, q.reminder_trigger' if has_history else
+                  'NULL AS reminder_state, NULL AS reminder_trigger')
+        query = SELECT_INBOX.replace('q.reviewed_at', 'q.reviewed_at, ' + fields)
+    reminder = params.get('reminder')
+    if reminder:
+        if not include_reminders:
+            raise APIError(403, '提醒結果限本機管理頁查閱')
+        values = TRIGGER_FILTERS.get(reminder) or OUTCOME_FILTERS.get(reminder)
+        if not values:
+            raise APIError(400, 'reminder 無效')
+        column = 'q.reminder_trigger' if reminder in TRIGGER_FILTERS else 'q.reminder_state'
+        if has_history:
+            clauses.append(column + ' IN (' + ','.join('?' for _ in values) + ')')
+            args.extend(values)
+        else:
+            clauses.append('0')
     if app:
         clauses.append('n.app_name=?')
         args.append(app)
@@ -108,7 +142,7 @@ def inbox(db, params):
                        for col in ('sender', 'conversation', 'title', 'subtitle', 'body')) + ')')
         args.extend([term] * 5)
     where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
-    rows = db.execute(SELECT_INBOX + where + ' ORDER BY n.time DESC, n.event_key LIMIT ? OFFSET ?',
+    rows = db.execute(query + where + ' ORDER BY n.time DESC, n.event_key LIMIT ? OFFSET ?',
                       [*args, limit + 1, offset]).fetchall()
     notifications = [dict(row) for row in rows[:limit]]
     # Enrich previously captured titles at read time without resetting review_queue.
@@ -120,11 +154,16 @@ def inbox(db, params):
     return {'notifications': notifications, 'has_more': len(rows) > limit}
 
 
-def summary(db):
+def summary(db, *, include_reminders=True):
+    stats = ''
+    if include_reminders:
+        stats = (""", count(CASE WHEN q.reminder_state IN ('ai_collecting','ai_reviewing') THEN 1 END) AS ai_active,
+            count(DISTINCT CASE WHEN q.reminder_state IN ('answered','no_answer') THEN q.reminder_id END) AS dialed"""
+                 if reminder_history.available(db) else ', 0 AS ai_active, 0 AS dialed')
     row = db.execute(f"""SELECT count(*) AS total, count(CASE WHEN n.app_name='LINE' THEN 1 END) AS line,
         count(CASE WHEN n.app_name='訊息' THEN 1 END) AS messages,
         count(CASE WHEN ({READ_STATE})='pending' THEN 1 END) AS pending,
-        count(CASE WHEN q.decision='call' THEN 1 END) AS calls
+        count(CASE WHEN q.decision='call' THEN 1 END) AS calls{stats}
         FROM notifications n JOIN review_queue q USING(event_key)""", (time.time(),)).fetchone()
     return dict(row)
 

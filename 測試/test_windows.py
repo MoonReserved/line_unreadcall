@@ -322,13 +322,20 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(report['windows_sdk'], 'found')
             self.assertIn('強制 SRTP', list(linphone_diagnostics.startup_lines(report))[-1])
             now = 1000
-            reminders = Reminders(self.root / 'test.json', phone, Mock(), wall=lambda: now, clock=lambda: now)
+            path = self.root / 'inbox.sqlite3'
+            review_api.initialize(path)
+            reminders = Reminders(self.root / 'test.json', phone, Mock(), wall=lambda: now, clock=lambda: now,
+                                  archive=path)
             self.addCleanup(reminders.close)
             reminders.change({'enabled': True, 'phone_sip': 'sip:test@example.org', 'groups': ['甲組'],
                               'group_policies': {'甲組': {'call_mode': 'immediate'}}})
             self.insert()
             now = 1002
-            reminders.tick(self.reader.poll(self.archive)[0])
+            with closing(prepare_archive(path)) as archive:
+                reminders.tick(self.reader.poll(archive)[0])
+            with review_api.connect(path, readonly=True) as db:
+                saved, = review_api.inbox(db, {'reminder':'group'})['notifications']
+                self.assertEqual((saved['source'], saved['reminder_state']), ('windows_notification_center', 'dialing'))
             launch.assert_called_once()
             self.assertEqual(launch.call_args.args[0][-1], 'line_unreadcall.alerts.linphone_call')
             self.assertNotIn('sip:test@example.org', ' '.join(launch.call_args.args[0]))
@@ -341,6 +348,10 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(reminders.snapshot()['last_dial']['result'], 'dialing')
             worker.poll.return_value = linphone_adapter.CallExit.REJECTED
             self.assertEqual(reminders.snapshot()['last_dial']['result'], 'rejected')
+            with review_api.connect(path, readonly=True) as db:
+                saved, = review_api.inbox(db, {'reminder':'call_error'})['notifications']
+                self.assertEqual((saved['reminder_trigger'], saved['reminder_state']), ('group', 'rejected'))
+                self.assertEqual(review_api.summary(db)['dialed'], 0)
             worker.stdin.close.assert_called_once()
 
     def test_windows_reply_uses_receiving_account_and_private_worker(self):
@@ -391,7 +402,7 @@ class WindowsTests(unittest.TestCase):
         vault = WindowsVault(path)
         with self.assertRaises(VaultError):
             vault.store('invalid')
-        secret = 'sk-testOnlySynthetic'
+        secret = 'sk-test-' + os.urandom(12).hex()
         vault.store(secret)
         self.assertTrue(vault.has_key())
         self.assertNotIn(secret.encode(), bytes.fromhex(json.loads(path.read_bytes())))

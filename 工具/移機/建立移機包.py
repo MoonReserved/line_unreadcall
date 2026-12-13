@@ -16,7 +16,7 @@ FILES = {
     '工具/診斷': ['檢查通知筆數.command', '檢查連線.command', '純文字擷取.command'],
     '程式': ['啟動.py'],
     '程式/line_unreadcall': ['__init__.py', 'dashboard.py', 'legacy_layout.py', 'machine.py', 'paths.py',
-                      'private_files.py', 'review_api.py'],
+                      'private_files.py', 'reminder_history.py', 'review_api.py'],
     '程式/line_unreadcall/alerts': ['__init__.py', 'ai_review.py', 'keychain.py', 'keyword_logic.py', 'usage.py',
                              'linphone_adapter.py', 'linphone_call.py', 'linphone_diagnostics.py',
                              'linphone_install.py', 'linphone_reply.py', 'linphone_sdk.py', 'reminder_config.py',

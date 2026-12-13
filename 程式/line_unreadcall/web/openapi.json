@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "line_unreadcall 唯讀通知 API",
-    "version": "2.3.1",
+    "version": "2.4.0",
     "description": "使用同一台電腦的 Bearer 金鑰讀取通知、來源與既有審核結果。",
     "license": {
       "name": "GNU Affero General Public License v3.0 or later",
@@ -103,7 +103,8 @@
               "pending",
               "claimed",
               "reviewed"
-            ]
+            ],
+            "description": "既有審核佇列狀態，與電話提醒的判讀無關。"
           },
           "decision": {
             "enum": [
@@ -119,6 +120,47 @@
               "mac_notification_center",
               "windows_notification_center",
               "read_only_feed"
+            ]
+          },
+          "reminder_trigger": {
+            "description": "僅本機管理頁可見。直接撥號的命中原因或整批 AI 核准。",
+            "enum": [
+              "keyword",
+              "sender",
+              "member",
+              "group",
+              "ai_approved",
+              null
+            ]
+          },
+          "reminder_state": {
+            "description": "僅本機管理頁可見。此則通知最後的提醒狀態。未記錄時為 null。",
+            "enum": [
+              "ai_collecting",
+              "ai_reviewing",
+              "ai_declined",
+              "ai_error",
+              "ai_cancelled",
+              "key_locked",
+              "budget_exceeded",
+              "ai_busy",
+              "batch_expired",
+              "dialing",
+              "answered",
+              "no_answer",
+              "rejected",
+              "failed",
+              "cancelled",
+              "handed_off",
+              "cooldown",
+              "call_busy",
+              "off",
+              "rule_off",
+              "ai_off",
+              "no_match",
+              "expired",
+              "interrupted",
+              null
             ]
           }
         },
@@ -171,11 +213,13 @@
                     },
                     "pending": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 0,
+                      "description": "既有審核佇列中待處理的通知數。"
                     },
                     "calls": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 0,
+                      "description": "既有審核佇列建議來電的通知數。"
                     },
                     "capture": {
                       "type": "object",
@@ -216,6 +260,23 @@
                         "detail"
                       ],
                       "additionalProperties": false
+                    },
+                    "owner": {
+                      "type": "boolean"
+                    },
+                    "reminders": {
+                      "type": "object",
+                      "description": "僅提供給本機管理頁。"
+                    },
+                    "ai_active": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "僅本機管理頁可見。正在收集或送審的通知則數。"
+                    },
+                    "dialed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "僅本機管理頁可見。已接通或響鈴未接的通話數，合併撥打僅計一通。"
                     }
                   },
                   "required": [
@@ -276,6 +337,9 @@
           },
           "400": {
             "description": "欄位格式有誤"
+          },
+          "403": {
+            "description": "唯讀金鑰無法按私人提醒狀態篩選。"
           }
         },
         "parameters": [
@@ -300,6 +364,31 @@
                 "pending",
                 "claimed",
                 "reviewed"
+              ]
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "reminder",
+            "description": "依命中原因或提醒結果篩選，僅本機管理頁可用。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "keyword",
+                "sender",
+                "group",
+                "ai_collecting",
+                "ai_reviewing",
+                "ai_approved",
+                "ai_declined",
+                "ai_error",
+                "dialing",
+                "dialed",
+                "cooldown",
+                "call_busy",
+                "call_error",
+                "skipped"
               ]
             },
             "required": false

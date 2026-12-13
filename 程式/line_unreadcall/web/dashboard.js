@@ -11,7 +11,18 @@ let token = sessionStorage.getItem('line_unreadcall_session') || '';
 let selected = null, offset = 0, requestNumber = 0, lastList = '', delay;
 const size = 30;
 const decisionNames = {call:'建議來電', skip:'無須來電', manual:'人工確認'};
-const stateNames = {pending:'待審核', claimed:'審核中', reviewed:'已審核'};
+const triggerNames = {keyword:'關鍵字命中', sender:'人別命中', member:'人別命中', group:'群組命中', ai_approved:'AI 審核是'};
+const outcomes = {
+  ai_collecting:['AI 收集中','working'], ai_reviewing:['AI 審核中','working'],
+  ai_declined:['AI 審核否'], ai_error:['AI 審核失敗','problem'], ai_cancelled:['AI 審核已取消'],
+  key_locked:['金鑰未解鎖','problem'], budget_exceeded:['AI 預算不足','problem'],
+  ai_busy:['AI 忙碌，未送審','problem'], batch_expired:['送審逾時','problem'],
+  dialing:['撥打中','working'], answered:['已撥打 · 已接通','success'], no_answer:['已撥打 · 未接聽','call'],
+  rejected:['通話遭拒','problem'], failed:['撥號失敗','problem'], cancelled:['撥號已取消'],
+  handed_off:['已交給 Linphone'], cooldown:['冷靜期 · 已略過','call'], call_busy:['已有通話 · 已略過','call'],
+  off:['提醒已關閉'], rule_off:['規則不撥打'], ai_off:['AI 未啟用'], no_match:['未命中'],
+  expired:['超過提醒時限'], interrupted:['處理中斷','problem'],
+};
 function node(tag, text, cls) {
   const el = document.createElement(tag);
   if (text != null) el.textContent = text;
@@ -28,6 +39,8 @@ async function api(path, method='GET', data) {
   const res = await fetch('api/v1/' + path, {method,headers,body:JSON.stringify(data),cache:'no-store'});
   if (res.status === 401) {
     $('login').hidden = false;
+    $('state').hidden = true;
+    $('state').value = '';
     throw new Error('請使用本機金鑰登入，或從專案的啟動檔開啟收件匣。');
   }
   const result = await res.json();
@@ -41,20 +54,45 @@ function stamp(t, short=false) {
     hour:'2-digit',minute:'2-digit',hour12:false}).format(time);
 }
 function tag(event) {return node('span', event.app_name, 'tag' + (event.app_name==='LINE'?' line':''));}
-function status(event) {return node('span', decisionNames[event.decision] || stateNames[event.state],
-  'status' + (event.decision==='call'?' call':''));}
+function statusBadges(event, compact=false) {
+  const group = node('span',null,'statuses');
+  const trigger = triggerNames[event.reminder_trigger];
+  const legacy = decisionNames[event.decision];
+  const fallback = event.app_name === 'LINE' && 'reminder_state' in event ? '無判讀紀錄' : '僅收錄';
+  const [label,tone] = outcomes[event.reminder_state] || [legacy || fallback];
+  if (trigger && !compact) group.append(node('span',trigger,'status match'));
+  group.append(node('span',label,tone ? 'status '+tone : 'status'));
+  if (compact && trigger) group.title = trigger + ' · ' + label;
+  return group;
+}
+function reminderNote(event) {
+  const notes = [];
+  if (event.reminder_trigger === 'member') notes.push('符合群組內指定傳訊者的規則。');
+  if (event.reminder_trigger === 'ai_approved' || event.reminder_state === 'ai_declined')
+    notes.push('AI 判讀整批通知，同一批共用判讀結果。');
+  const note = ({
+    ai_collecting:'正在收集同一批通知，尚未送審。', ai_declined:'這批通知不需撥打。',
+    dialing:'Linphone 正在撥號或通話，結束後會顯示結果。',
+    no_answer:'Linphone 回報曾響鈴，未接聽。', rejected:'通話協商遭拒（SIP 488），請確認手機的 SRTP 設定。',
+    cooldown:event.reminder_trigger ? '請求撥號時仍在冷靜期，不會補撥。' : '收到時在冷靜期，未送審、不補撥。',
+    call_busy:'上一通電話尚未結束，這則沒有另撥。', interrupted:'程式結束前沒有收到最終結果。',
+    key_locked:'未解鎖 OpenAI 金鑰，這批通知未送審。', handed_off:'請在 Linphone 通話紀錄確認結果。',
+  })[event.reminder_state];
+  if (note) notes.push(note);
+  return notes.join('');
+}
 function drawDetail(event) {
   const wrap = $('detail');
   wrap.replaceChildren();
   if (!event) {wrap.append(node('p','選擇一則通知以查看內容。','empty')); return;}
-  const head = node('div',null,'metaLine'); head.append(tag(event),status(event));
+  const head = node('div',null,'metaLine'); head.append(tag(event),statusBadges(event));
   wrap.append(head,node('h2',event.sender || event.title || '通知詳情'));
   const dl = node('dl',null,'metadata');
   const titleOnly = !event.sender && !event.conversation && Boolean(event.title?.trim());
   const contact = titleOnly ? ['通知顯示名稱', event.title] : ['來訊者', event.sender || '通知未明確指出'];
   const pairs = [['通知時間',stamp(event.time)],['通知來源',({iphone_mirror:'iPhone 轉送', mac_notification_center:'Mac 通知中心', windows_notification_center:'Windows 通知中心', read_only_feed:'唯讀訊息來源'})[event.source]],contact,
     ['辨識依據',event.sender_source],['對話或群組',event.conversation],['原始標題',titleOnly ? null : event.title],
-    ['副標題',event.subtitle],['App 識別碼',event.app_id]];
+    ['副標題',event.subtitle],['App 識別碼',event.app_id],['提醒說明',reminderNote(event)]];
   pairs.forEach(([name,val])=>{if(val)dl.append(node('dt',name),node('dd',val));});
   wrap.append(dl,node('h3','通知內容'),node('p',event.body || '這則通知未提供文字預覽。','bodyText'));
   if(event.reason) {
@@ -73,7 +111,7 @@ function drawList(events) {
   for(const event of events) {
     const row=node('button',null,'item'+(event===active?' active':''));
     row.setAttribute('aria-pressed',String(event===active));
-    const top=node('div',null,'metaLine');top.append(tag(event),node('time',stamp(event.time,true)));
+    const top=node('div',null,'metaLine');top.append(tag(event),statusBadges(event,true),node('time',stamp(event.time,true)));
     const name = event.sender && event.conversation ? event.sender + ' · ' + event.conversation
       : event.sender || event.title || '未提供顯示名稱';
     row.append(top,node('b',name),node('span',event.body || '無文字預覽','snippet'));
@@ -85,12 +123,14 @@ function drawList(events) {
 async function refresh() {
   if (!token) { $('login').hidden=false; return; }
   const seq=++requestNumber;
-  const qs=new URLSearchParams({limit:String(size),offset:String(offset),app:$('app').value,state:$('state').value,search:$('search').value});
+  const qs=new URLSearchParams({limit:String(size),offset:String(offset),app:$('app').value,reminder:$('state').hidden?'':$('state').value,search:$('search').value});
   try {
     const [s,items]=await Promise.all([api('status'),api('notifications?'+qs)]);
     if(seq!==requestNumber)return;
     $('login').hidden=true;
-    for(const key of ['total','line','messages','pending','calls']) $(key).textContent=s[key];
+    for(const key of ['total','line','messages','ai_active','dialed']) $(key).textContent=s[key] ?? '—';
+    $('ai_active').parentElement.hidden = $('dialed').parentElement.hidden = $('state').hidden = s.ai_active == null;
+    if (s.ai_active == null) $('state').value = '';
     const cap=s.capture.status;
     $('capture').className=cap==='active'?'active':'';
     $('captureText').textContent=({active:'正在擷取',starting:'正在連線',external:'從擷取檔讀取',unavailable:'顯示已存通知'})[cap] || '連線中';
@@ -107,7 +147,10 @@ async function refresh() {
       const text = s.capture.detail || (waiting ? '尚未擷取到 LINE 通知。' : '無法讀取 Windows 通知中心。');
       if ($('captureHintText').textContent !== text) $('captureHintText').textContent = text;
     }
-    alertUser(!windows && cap==='unavailable' ? '通知來源暫時無法讀取。已儲存的通知仍可查閱。' : (mirrorHint[s.capture.mirror] || ''));
+    const warning = !windows && cap==='unavailable' ? '通知來源暫時無法讀取。已儲存的通知仍可查閱。' : mirrorHint[s.capture.mirror];
+    const historyWarning = s.owner && s.ai_active == null ? '請重新啟動收件匣，載入新版提醒狀態。'
+      : s.reminders?.history_error ? '提醒結果暫時無法儲存，畫面可能未更新。' : '';
+    alertUser([warning, historyWarning].filter(Boolean).join(' '));
     $('reminderTab').hidden=!s.owner;
     $('diagnosticsTab').hidden=!s.owner;
     showCompatBanner(s.reminders);
@@ -946,7 +989,7 @@ $('refresh').onclick=refresh;
 for(const id of ['app','state'])$(id).onchange=()=>{offset=0;refresh();};
 $('search').oninput=()=>{offset=0;clearTimeout(delay);delay=setTimeout(refresh,180);};
 $('prev').onclick=()=>{offset=Math.max(0,offset-size);refresh();};$('next').onclick=()=>{offset+=size;refresh();};
-$('login').onsubmit=e=>{e.preventDefault();token=$('tokenInput').value.trim();sessionStorage.setItem('line_unreadcall_session',token);$('tokenInput').value='';refresh();};
+$('login').onsubmit=e=>{e.preventDefault();token=$('tokenInput').value.trim();sessionStorage.setItem('line_unreadcall_session',token);$('tokenInput').value='';$('state').value='';$('state').hidden=true;offset=0;refresh();};
 $('apiUrl').textContent=location.origin+'/api/v1';
 async function copyValue(isKey) {
   try {

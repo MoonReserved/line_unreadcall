@@ -192,14 +192,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, reminders.diagnostics())
         with review.connect(self.server.store, readonly=True) as db:
             if route_key == ('GET', '/api/v1/status'):
-                result = {**review.summary(db), 'capture': dict(self.server.monitor),
-                          'owner': gui and reminders is not None}
+                result = {'capture': dict(self.server.monitor), 'owner': gui and reminders is not None}
                 if result['owner']:
                     result['reminders'] = {k: v for k, v in reminders.snapshot().items() if k != 'settings'}
                     result['reminders']['usage'] = reminders.usage_status()
+                result.update(review.summary(db, include_reminders=gui))
             elif route_key == ('GET', '/api/v1/notifications'):
                 params = parse_qs(route.query, max_num_fields=12)
-                result = review.inbox(db, {k: v[-1] for k, v in params.items()})
+                if gui and reminders is not None:
+                    reminders.finish_dial()
+                result = review.inbox(db, {k: v[-1] for k, v in params.items()}, include_reminders=gui)
             else:
                 raise review.APIError(404, '找不到此路徑')
         self.reply(204 if result is None else 200, result)
@@ -343,7 +345,7 @@ def main():
                 vault = WindowsVault(vault_path) if windows else Keychain()
                 reminders = server.reminders = Reminders(args.settings, Linphone(args.linphone_db), vault,
                                                          default_prompt_file=ROOT / DEFAULT_PROMPT_FILE,
-                                                         usage_file=usage_file)
+                                                         usage_file=usage_file, archive=server.store)
                 worker = threading.Thread(target=supervise, daemon=True,
                                           args=(server.store, reader, stop, server.monitor, reminders))
                 worker.start()
