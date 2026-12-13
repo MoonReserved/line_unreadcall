@@ -313,7 +313,7 @@ class TestReminders(unittest.TestCase):
         self.reminders.reviews[0].future.result(timeout=2)
         self.reminders.tick({})
         self.phone.call.assert_called_once_with(DESTINATION)
-        self.assertNotIn('key-in-memory', self.path.read_text(encoding='utf-8'))
+        self.assertNotIn('key-in-memory', self.path.read_text())
         self.assertNotIn('key-in-memory', str(self.reminders.owner_settings()))
 
     def test_openai_rejection_explains_no_call_without_exposing_provider_message(self):

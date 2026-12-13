@@ -19,7 +19,6 @@ from .line_watch import DEFAULT_DB, DEFAULT_IDS, decode, json_line, parse, recor
 from .iphone_notifications import DEFAULT_MIRROR, Mirror
 from .source_sqlite import snapshot, source_version
 
-from ..machine import windows_local, windows_notifications_db
 from ..private_files import write_json
 from ..paths import ARCHIVE_FILE, ROOT, SOURCE_REPORT
 FIELDS = ('id', 'app', 'app_name', 'registered_app', 'payload_app', 'time', 'sender',
@@ -48,9 +47,6 @@ def protect_inputs(sources, outputs, mirror_dir=None):
     if sys.platform == 'darwin':
         protected_dirs.update((Path.home() / folder).resolve() for folder in
                               ('Library/Application Support/linphone', 'Library/Preferences/linphone'))
-    elif sys.platform == 'win32':
-        protected_dirs.update((windows_notifications_db().parent.resolve(),
-                               (windows_local() / 'linphone').resolve(), (windows_local() / 'LINE').resolve()))
     if mirror is not None:
         protected_dirs.add(mirror)
     existing_outputs, output_ids = set(), set()

@@ -8,7 +8,7 @@ import json
 import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from select import select
 from pathlib import Path
 from line_unreadcall.notifications.line_watch import open_readonly, newest, read_batch, discover, DEFAULT_IDS
 from line_unreadcall.notifications.capture_notifications import capture_snapshot, prepare_archive
@@ -102,13 +102,13 @@ class TestWatchCLI(unittest.TestCase):
         self.writer.commit()
 
     def command(self, *args):
-        return [sys.executable, '-X', 'utf8', '-B', '-m', MODULE, '--db', str(self.path), *args]
+        return [sys.executable, '-B', '-m', MODULE, '--db', str(self.path), *args]
 
     def test_check_counts_without_disclosing_content(self):
         self.insert(1, {'req': {'body': 'sensitive preview'}})
         self.insert(2, {'req': {'titl': 'private phone number', 'body': '  '}})
         self.insert(3, {'req': {'body': 'other app secret'}})
-        result = subprocess.run(self.command('--check'), capture_output=True, encoding='utf-8', check=True)
+        result = subprocess.run(self.command('--check'), capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), {
             'LINE': {'通知': 1, '有正文欄位文字': 1},
             '訊息': {'通知': 1, '有正文欄位文字': 0}})
@@ -120,19 +120,19 @@ class TestWatchCLI(unittest.TestCase):
                                 [(b'<?xml version="1.0"?><plist>',)] * 200)
         self.writer.commit()
         result = subprocess.run(self.command('--check', '--app-id', 'jp.naver.line.mac'),
-                                capture_output=True, encoding='utf-8', check=True)
+                                capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), {'LINE': {'通知': 0, '有正文欄位文字': 0}})
 
     def test_live_counts_ignore_history_and_observe_committed_wal(self):
         self.insert(1, {'req': {'body': 'old'}})
-        # Windows select() only supports sockets, not subprocess pipes.
-        with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
-                self.command('--counts-only', '--interval', '1'),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8') as process:
+        with subprocess.Popen(self.command('--counts-only', '--interval', '1'),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
             try:
-                self.assertIn('Monitoring', pool.submit(process.stderr.readline).result(timeout=5))
+                self.assertTrue(select([process.stderr], [], [], 5)[0], 'monitor did not start')
+                self.assertIn('Monitoring', process.stderr.readline())
                 self.insert(2, {'req': {'body': 'new private preview'}})
-                self.assertEqual(json.loads(pool.submit(process.stdout.readline).result(timeout=5)), {
+                self.assertTrue(select([process.stdout], [], [], 5)[0], 'no live output')
+                self.assertEqual(json.loads(process.stdout.readline()), {
                     'LINE': {'通知': 0, '有正文欄位文字': 0},
                     '訊息': {'通知': 1, '有正文欄位文字': 1}})
             finally:
@@ -162,9 +162,8 @@ class TestWatchCLI(unittest.TestCase):
                 self.assertEqual(capture_snapshot(reader, query, archive), 1)
             self.assertEqual(archive.execute('SELECT body,sender FROM notifications WHERE id=1').fetchone(), ('更新', None))
             self.assertEqual(archive.execute('SELECT COUNT(*) FROM notifications').fetchone()[0], 2)
-        if os.name == 'posix':
-            self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
-        self.assertNotIn('測試來訊', report.read_text(encoding='utf-8'))
+        self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
+        self.assertNotIn('測試來訊', report.read_text())
 
 if __name__ == '__main__':
     unittest.main()

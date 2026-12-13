@@ -33,6 +33,6 @@
 
 `delay_seconds` 與 `poll_seconds` 可分別填在各指定人員、各群組或群內 `members` 的個別規則。省略時逐欄繼承，群內傳訊者先看所屬群組，再看共用預設。群組的兩欄同時適用於日常和排程時段。只有 `ai_enabled` 開啟且 `call_mode` 為 `ai` 的規則，才從首次掃到需審核的通知起計時，收集期滿補掃後送審。
 
-**OpenAI 金鑰**在瀏覽器的「OpenAI 金鑰」區塊新增、刪除或解鎖，macOS 存於鑰匙圈，Windows 以目前帳號的 DPAPI 加密存入 `資料/憑證/openai.dpapi`。金鑰不隨設定匯出。
+**OpenAI 金鑰**在瀏覽器的「OpenAI 金鑰」區塊新增、刪除或解鎖，實際存於 macOS 鑰匙圈。
 
-`machine.example.json` 是各電腦來源路徑的範例。建立同資料夾的 `machine.local.json` 後可指定 `db`（Windows 或 Mac 通知中心 SQLite）、`mirror_dir`（iPhone 轉送目錄）、`notification_feed`（使用可攜 JSON 來源）和 `linphone_db`。請填入相對於這份 JSON 的路徑，例如 `../資料/來源/feed.json`。留白時使用系統預設。若有填寫 `notification_feed`，優先使用該 JSON。命令列可用 `--db` 改回本機來源。設定網頁的匯出功能只匯出提醒規則、帳號與計價設定。
+`machine.example.json` 是各電腦來源路徑的範例。建立同資料夾的 `machine.local.json` 後可指定 `db`（Mac 通知中心 SQLite）、`mirror_dir`（iPhone 轉送目錄）、`notification_feed`（使用可攜 JSON 來源）和 `linphone_db`。請填入相對於這份 JSON 的路徑，例如 `../資料/來源/feed.json`。留白時使用系統預設。設定網頁的匯出功能只匯出提醒規則、帳號與計價設定。

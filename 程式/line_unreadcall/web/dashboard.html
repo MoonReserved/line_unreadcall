@@ -9,10 +9,9 @@
 <div id="compatBanner" class="key-banner" data-state="locked" hidden><span id="compatBannerText" role="alert"></span><button id="jumpToProfile" type="button">前往清空或切換設定</button></div>
 <div id="keyBanner" class="key-banner" hidden><span id="keyBannerText" role="status"></span><button id="jumpToKey" type="button">前往金鑰設定</button></div>
 <p id="error" role="alert" hidden></p>
-<form id="login" hidden><label for="tokenInput">本機 API 金鑰</label><div class="row"><input id="tokenInput" type="password" autocomplete="off" required><button class="solid">開啟收件匣</button></div><p>雙擊專案最外層的「一鍵啟動.cmd」（Windows）或「一鍵啟動.command」（Mac）進入管理頁。協作程式可使用「資料／憑證」內的唯讀金鑰。</p></form>
+<form id="login" hidden><label for="tokenInput">本機 API 金鑰</label><div class="row"><input id="tokenInput" type="password" autocomplete="off" required><button class="solid">開啟收件匣</button></div><p>雙擊專案最外層的「一鍵啟動.command」進入管理頁。協作程式可使用「資料／憑證」內的唯讀金鑰。</p></form>
 <section id="inbox">
 <div class="heading"><h1>通知收件匣</h1><button class="outline" id="refresh">重新整理</button></div>
-<p id="captureHint" role="status" hidden></p>
 <div class="stats"><div><small>已擷取</small><strong id="total">—</strong></div><div><small>LINE</small><strong id="line">—</strong></div><div><small>訊息</small><strong id="messages">—</strong></div><div><small>待審核</small><strong id="pending">—</strong></div><div><small>建議來電</small><strong id="calls">—</strong></div></div>
 <div class="panes">
 <section class="listpanel" aria-label="通知清單">
@@ -211,7 +210,7 @@
         <button type="button" class="outline" id="deleteKey">刪除金鑰</button>
       </div>
       <p id="keyState" role="status"></p>
-      <p>Windows 使用目前帳號的 DPAPI 加密，按「解鎖金鑰」即在本次執行中啟用。Mac 使用鑰匙圈，若出現提示請選「允許一次」。</p>
+      <p>金鑰存放在這台 Mac 的鑰匙圈。解鎖時若出現系統提示，請選「允許一次」。</p>
     </form>
   </article>
   <article><h2>手機遙控</h2>
@@ -249,8 +248,8 @@
   <article>
     <h2>撥不通時怎麼排查</h2>
     <ol>
-      <li><b>先在電腦的 Linphone 手動試撥。</b><p>打給網頁上所填的同一個手機 SIP 位址。確認兩端帳號已註冊且在線上。手機先保持 Linphone 在前景，便於確認是否收到來電。</p></li>
-      <li><b>確認兩端的媒體加密設定。</b><p>Windows 會將撥號連結交給 Program Files 內的 Linphone，請在桌面版和手機選擇相容的加密方式。Mac 自動撥號使用 Linphone SDK 並要求 SRTP。</p></li>
+      <li><b>先在 Mac 的 Linphone 手動試撥。</b><p>打給網頁上所填的同一個手機 SIP 位址。確認 Mac 和手機上的 Linphone 帳號已註冊且在線上。手機先保持 Linphone 在前景，便於確認是否收到來電。</p></li>
+      <li><b>在手機的 Linphone 選擇 SRTP。</b><p>Mac 的自動撥號會直接使用 Linphone SDK 並要求 SRTP。Mac 的手動通話可在 Linphone 另外選擇加密方式。</p></li>
       <li><b>手動試撥成功後，再測通知觸發。</b><p>Mac 自動通話的結果在本頁查看。若顯示撥號失敗，請確認已安裝官方 Linphone，且預設桌面帳號已登入。其他系統使用桌面版 Linphone 的通話紀錄。</p></li>
     </ol>
   </article>
@@ -263,8 +262,7 @@
   <div class="heading"><h1>說明與授權</h1></div>
   <div class="apiGrid about-grid">
     <article>
-      <h2>line_unreadcall v2.2.0</h2>
-      <p>Windows 11 26H2 可從通知中心讀取 LINE 預覽。請將 LINE 設為使用 Windows 通知，並允許顯示內容。已清除或只在 LINE 視窗出現的訊息可能無法擷取。</p>
+      <h2>line_unreadcall v2.1.0</h2>
       <p>通知解析以 <strong>macOS 26.5.2（25F84）</strong> 為準。Mac 版 LINE 從「傳訊者 [群組名稱]」拆出兩個名稱。iPhone 轉送則分別讀取標題與副標題。兩種來源都優先使用通知中明確提供的欄位。</p>
       <p>提醒設定格式仍為第 2 版，可沿用現有設定與方案。</p>
     </article>

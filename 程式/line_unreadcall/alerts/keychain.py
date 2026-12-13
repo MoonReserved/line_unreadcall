@@ -15,12 +15,6 @@ class VaultError(Exception):
     pass
 
 
-def validate_secret(secret):
-    if not isinstance(secret, str) or not re.fullmatch(r'sk-[a-zA-Z0-9_-]{12,500}', secret):
-        raise VaultError('請輸入有效的 OpenAI API 金鑰')
-    return secret
-
-
 def fourcc(value):
     return int.from_bytes(value, 'big')
 
@@ -107,7 +101,9 @@ class Keychain:
             return value.decode('ascii')
 
     def store(self, secret):
-        data = validate_secret(secret).encode('ascii')
+        if not isinstance(secret, str) or not re.fullmatch(r'sk-[a-zA-Z0-9_-]{12,500}', secret):
+            raise VaultError('請輸入有效的 OpenAI API 金鑰')
+        data = secret.encode('ascii')
         with self.item() as (item, _):
             if item:
                 self.check(self.security.SecKeychainItemModifyAttributesAndData(item, None, len(data), data))

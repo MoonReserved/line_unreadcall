@@ -82,7 +82,7 @@ class TestLocalBudget(unittest.TestCase):
 
     def test_validate_settings_and_example(self):
         example = Path(__file__).resolve().parents[1] / '設定/reminder_settings.example.json'
-        self.assertEqual(json.loads(example.read_text(encoding='utf-8')), reminder_config.DEFAULTS)
+        self.assertEqual(json.loads(example.read_text()), reminder_config.DEFAULTS)
         self.assertEqual(reminder_config.validate({})['poll_seconds'], 5)
         for seconds in (1, 5, 6, 3600):
             self.assertEqual(reminder_config.validate({'poll_seconds': seconds})['poll_seconds'], seconds)
