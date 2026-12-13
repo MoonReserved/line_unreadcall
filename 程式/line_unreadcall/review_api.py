@@ -10,12 +10,14 @@ import time
 from .notifications.capture_notifications import prepare_archive
 from .notifications.line_watch import MAC_LINE_ID, complete_mac_line_names
 from .notifications.source_sqlite import open_readonly
+from .notifications.windows_notifications import complete_windows_line_names
 
 DECISIONS = ('call', 'skip', 'manual')
 REVIEW_FIELDS = ('app', 'time', 'sender', 'sender_source', 'conversation', 'title', 'subtitle', 'body')
 SELECT_EVENT = """
 SELECT n.event_key AS notification_id, n.app_name, n.app AS app_id, n.time,
        CASE WHEN n.event_key LIKE 'iphone/%' THEN 'iphone_mirror'
+            WHEN n.event_key LIKE 'windows/%' THEN 'windows_notification_center'
             WHEN n.event_key LIKE 'feed/%' THEN 'read_only_feed' ELSE 'mac_notification_center' END AS source,
        n.sender, n.sender_source, n.conversation, n.title, n.subtitle, n.body,
        q.revision, q.state, q.decision, q.reason, q.reviewed_at
@@ -113,6 +115,8 @@ def inbox(db, params):
     for event in notifications:
         if event['source'] == 'mac_notification_center' and event['app_id'] == MAC_LINE_ID:
             complete_mac_line_names(event)
+        elif event['source'] == 'windows_notification_center' and event['app_name'] == 'LINE':
+            complete_windows_line_names(event)
     return {'notifications': notifications, 'has_more': len(rows) > limit}
 
 

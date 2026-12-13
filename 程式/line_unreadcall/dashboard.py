@@ -22,6 +22,7 @@ from . import __version__, legacy_layout, machine
 from . import review_api as review
 from .alerts import linphone_diagnostics, reminder_config
 from .alerts.keychain import Keychain, VaultError
+from .alerts.windows_vault import WindowsVault
 from .notifications.capture_notifications import prepare_archive, protect_inputs
 from .paths import (ARCHIVE_FILE, DEFAULT_PROMPT_FILE, LOCAL_API_TOKEN, ROOT,
                     SETTINGS_FILE, SOURCE_REPORT, WEB_DIR)
@@ -30,6 +31,7 @@ from .notifications.line_watch import DEFAULT_DB
 from .alerts.linphone_install import MAC_CONFIG
 from .alerts.linphone_adapter import Linphone, default_db
 from .notifications.notification_source import FileNotifications, MacNotifications, supervise
+from .notifications.windows_notifications import WindowsNotifications
 from .alerts.reminders import Reminders
 
 STATIC = {'/': (WEB_DIR / 'dashboard.html', 'text/html; charset=utf-8'),
@@ -221,6 +223,14 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_DELETE = reject_write
 
 
+def notification_reader(args, mirror, report):
+    if args.notification_feed:
+        return FileNotifications(args.notification_feed)
+    if sys.platform == 'win32':
+        return WindowsNotifications(args.db)
+    return MacNotifications(args.db, mirror, report)
+
+
 def main():
     archive_file = ROOT / ARCHIVE_FILE
     settings_file = ROOT / SETTINGS_FILE
@@ -245,16 +255,19 @@ def main():
         sources = machine.read_sources(profile)
     except (OSError, ValueError, RuntimeError, RecursionError):
         cli.error('無法讀取本機來源路徑，請檢查 machine.local.json')
+    if args.db is not None:
+        sources.pop('notification_feed', None)
     for name in machine.SOURCE_FIELDS:
         if getattr(args, name) is None:
             setattr(args, name, sources.get(name))
-    args.db = args.db or DEFAULT_DB
+    windows = sys.platform == 'win32'
+    args.db = args.db or (machine.windows_notifications_db() if windows else DEFAULT_DB)
     args.linphone_db = args.linphone_db or default_db()
     for field in ('db', 'output', 'mirror_dir', 'notification_feed', 'linphone_db', 'settings'):
         path = getattr(args, field)
         if path:
             setattr(args, field, path.expanduser())
-    if not args.view_only and sys.platform != 'darwin' and not args.notification_feed:
+    if (not args.view_only or args.check) and sys.platform not in ('darwin', 'win32') and not args.notification_feed:
         cli.error('此作業系統請指定 --notification-feed，或使用 --view-only')
     mirror = args.mirror_dir
     if mirror is None and args.db == DEFAULT_DB:
@@ -267,6 +280,9 @@ def main():
         token = args.output.parent / 'local-api.token'
     usage_file = args.output.parent / 'ai_usage.sqlite3'
     outputs = [args.output, report, token, args.settings, usage_file]
+    if windows:
+        vault_path = token.with_name('openai.dpapi')
+        outputs.append(vault_path)
     sources = [args.db, args.linphone_db, profile, MAC_CONFIG, default_db(), DEFAULT_DB]
     if args.notification_feed:
         sources.append(args.notification_feed)
@@ -279,12 +295,12 @@ def main():
         if args.check:
             with closing(Linphone(args.linphone_db)) as phone:
                 phone.controls('')
-            reader = (FileNotifications(args.notification_feed) if args.notification_feed
-                      else MacNotifications(args.db, mirror, None))
+            reader = notification_reader(args, mirror, None)
             with closing(prepare_archive(None)) as memory:
-                _, report_state = reader.poll(memory)
+                events, report_state = reader.poll(memory)
             diagnostics['database'] = phone.status
-            print(json.dumps({**report_state, 'linphone': phone.status, 'dial_checks': diagnostics},
+            print(json.dumps({**report_state, 'line_previews': len(events),
+                              'linphone': phone.status, 'dial_checks': diagnostics},
                              ensure_ascii=False))
             ready = (report_state['status'] == 'active' and phone.status == 'ready'
                      and diagnostics['app']['status'] != 'missing' and diagnostics['destination'] == 'configured'
@@ -292,6 +308,16 @@ def main():
             return 0 if ready else 1
         if not args.view_only:
             print('啟動檢查（在網頁的「撥號診斷」可重新檢查）', flush=True)
+            if args.notification_feed:
+                print('  通知來源：自訂唯讀 JSON', flush=True)
+            elif windows:
+                print('  通知來源：Windows 通知中心。請登入 LINE，開啟 Windows 通知與訊息預覽。', flush=True)
+                if not (machine.windows_local() / 'LINE/bin/current/LINE.exe').is_file():
+                    print('  預設位置找不到 LINE。請確認已安裝 Windows 版 LINE，並能在通知中心看到預覽。', flush=True)
+                if not args.db.is_file():
+                    print('  找不到 Windows 通知庫。請確認帳號與通知設定，或指定 --notification-feed。', flush=True)
+            else:
+                print('  通知來源：Mac 通知中心' + ('及 iPhone 轉送' if mirror else ''), flush=True)
             for line in linphone_diagnostics.startup_lines(diagnostics):
                 print('  ' + line, flush=True)
         with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
@@ -311,9 +337,9 @@ def main():
                 for directory in (args.output.parent, report.parent, args.settings.parent):
                     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
                 review.initialize(server.store)
-                reader = (FileNotifications(args.notification_feed) if args.notification_feed
-                          else MacNotifications(args.db, mirror, report))
-                reminders = server.reminders = Reminders(args.settings, Linphone(args.linphone_db), Keychain(),
+                reader = notification_reader(args, mirror, report)
+                vault = WindowsVault(vault_path) if windows else Keychain()
+                reminders = server.reminders = Reminders(args.settings, Linphone(args.linphone_db), vault,
                                                          default_prompt_file=ROOT / DEFAULT_PROMPT_FILE,
                                                          usage_file=usage_file)
                 worker = threading.Thread(target=supervise, daemon=True,

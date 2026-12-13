@@ -1,10 +1,49 @@
 # line_unreadcall 通知收件匣
 
-> **非官方聲明**：本專案為獨立開發的非官方開源工具，與 LINE 或 LY Corporation 無任何隸屬、合作、授權或背書關係。本程式透過使用者授權讀取 macOS 本機通知資料，不直接存取 LINE 伺服器或私有 API。
+> **非官方聲明**：本專案為獨立開發的非官方開源工具，與 LINE 或 LY Corporation 無任何隸屬、合作、授權或背書關係。本程式讀取目前使用者的 Windows 或 macOS 通知預覽，不直接存取 LINE 聊天資料庫、伺服器或私有 API。
 
-**v2.1.0** 支援 macOS 26.5.2（25F84）的 LINE 通知格式。提醒設定維持第 2 版，現有設定與方案可直接沿用。
+**v2.2.2** 修正 Windows 版 LINE 社群名稱含方括號時，收件匣把整個標題當成來訊者的問題。新通知和既有紀錄都能分開顯示來訊者與社群。[Windows 一鍵啟動](一鍵啟動_for_WINDOWS.cmd) 與 [Mac 一鍵啟動](一鍵啟動_for_MAC.command) 沿用 `format_version: 2`，現有設定與方案可直接使用。
 
-## 出門前檢查清單
+## 在 Windows 啟動
+
+1. 安裝 [Python 3.9 以上完整版本](https://www.python.org/downloads/windows/)，啟用 `py` 或將 Python 加入 PATH。登入電腦版 LINE，在[設定 → 提醒 → 提醒樣式](https://help.line.me/line/desktop/pc?contentId=20011380&lang=zh-Hant)選擇 **Windows** 並開啟訊息預覽。在 Windows「設定 → 系統 → 通知 → LINE」開啟「在通知中心顯示通知」。請使用自己的 Windows 帳號及私人資料夾。
+2. 雙擊根目錄的 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)。程式先測試 `py -3`，無法使用時改試 `python`，確認版本及所需標準函式庫後開啟本機網頁。舊的 [Windows啟動.cmd](工具/Windows啟動.cmd) 也能使用。結束時在終端機按 **Ctrl+C**。
+3. 先保持電話提醒關閉。收到新訊息後按 **Win+N**，確認通知中心還有 LINE 文字預覽，再到收件匣核對來源「Windows 通知中心」、標題和來訊者。只有 LINE 自己的浮動視窗、靜音、預覽隱藏、已清除或兩次掃描之間消失的通知，都可能讀不到。
+4. 要撥號才需要 [Linphone 桌面版](https://www.linphone.org/)。請安裝到預設的 `Program Files\Linphone\bin\linphone.exe`，登入並確認兩端媒體加密設定。到「電話提醒」填入手機 SIP、設定規則並儲存。未安裝時，收件匣仍可使用。程式不會自動下載或安裝任何軟體。
+
+### Windows 實測範圍
+
+| 環境或功能 | 2026-12-13 本機結果 |
+| --- | --- |
+| 作業系統 | **Windows 11 家用版 26H2，OS 組建 26300.10251，64 位元**，Python 3.11.9。已啟動本機 HTTP 服務並測試收件匣與 API。 |
+| LINE 26.4.2.3957 | 提醒樣式改為 Windows 後，從通知中心和收件匣的唯讀快照核對了一般群組及社群通知。社群名稱含方括號時，能分開辨認來訊者和完整社群名稱。兩種識別碼並存的情境使用合成通知測試。 |
+| Linphone 6.2.5 | 桌面訊息庫可讀。Liblinphone 5.5.42 在隔離的離線測試中可綁定介面並解析合成設定。原有 SDK 工作程序依賴 macOS 框架及簽章，Windows 未直接沿用。本次僅模擬撥號，未驗證手機響鈴。 |
+| OpenAI 金鑰 | 已用合成值測試 Windows DPAPI 加解密及刪除，未呼叫付費 API。 |
+
+Windows 以唯讀方式複製 `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` 和存在的 WAL／journal 到暫存目錄。整份快照可能含其他應用程式的通知，解析後移除暫存副本。程式只查詢以下兩個完整識別碼的 toast，比對時忽略大小寫，收件匣及 API 的 `app_id` 保留 Windows 登錄的原始值。
+
+- `NAVER.WIN32_LINEwin8_8ptj331gd3tyt!LINE`
+- `LINE.RC_x486b4ff3yryg!LINE.RC`
+
+每次最多查詢最近 2,000 筆，每筆 XML 上限 64 KiB。採用[通知 XML 的文字欄位](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-content)，第一行作為標題，後續文字作為內文。Windows 內部資料表或 LINE 識別碼改變時可能無法擷取，可改用下方的[唯讀 JSON 來源](#唯讀-json-來源格式)。
+
+Windows 版 LINE 的 `傳訊者 [群組名稱]` 只會去掉群組名稱最外層的一對方括號。例如 `小明 [[北區]讀書會]` 的來訊者是 `小明`，群組是 `[北區]讀書會`。設定社群提醒時，請照收件匣的「對話或群組」填入完整名稱，指定成員時填入「來訊者」。若括號不成對，程式會保留完整標題，不推測群組。
+
+Windows 會直接將 [`sip-linphone:` 撥號連結](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/URI%20Handlers%20%28Desktop%20only%29/) 當成參數交給安裝目錄中的 Linphone。程式不載入該版本未簽章的 SDK DLL，也不透過其他預設通訊軟體撥號。加密方式由桌面版決定，請在 Linphone 檢查接通狀態。遙控可讀取符合條件的加密私訊，Windows 尚未提供自動回覆。
+
+### 只檢查環境
+
+在專案根目錄的 PowerShell 執行以下指令。它只顯示來源狀態、預覽筆數及撥號條件，不開瀏覽器、不撥號、不將通知寫入收件匣。
+
+```powershell
+.\一鍵啟動_for_WINDOWS.cmd --check
+```
+
+- `status: active` 表示來源可讀。`line_previews: 0` 表示此刻沒有解析到預覽，請檢查通知中心與 LINE 預覽設定。
+- `native: line_unregistered` 表示找不到相符的 LINE 登錄。若為 `unavailable`，請確認登入帳號、資料庫路徑或改用 JSON。
+- 結束碼 0 表示來源、Linphone 訊息庫、桌面版、手機 SIP 與提醒條件通過檢查。即使收件匣可用，缺少其中一項也會回傳 1。這項檢查不驗證 SIP 是否註冊或手機是否響鈴。
+
+## Mac 出門前檢查清單
 
 **請先確認 Mac 上的 LINE 和 Linphone 都已登入，並讓兩個 App 在背景執行。** 可以將視窗縮到 Dock，請勿按 `Command + Q` 結束程式。
 
@@ -23,6 +62,8 @@
    - macOS 僅呼叫系統內建 `Security.framework`、`CoreFoundation.framework`，以及使用者自行安裝之官方 `Linphone.app` 內附 `Liblinphone` SDK；載入原生框架前，必先以 `/usr/bin/codesign --verify --deep` 驗證 Belledonne Communications 的 Apple 開發者簽章與 Team OU（`Z2V957B3D6`，見 `程式/line_unreadcall/alerts/linphone_install.py`），未通過驗簽即拒絕載入。
 
 2. **OpenAI API 金鑰存取方式（不落盤明文、不讀取其他密碼）**
+   - **Windows** 使用目前登入者的 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 加密後存入 `資料/憑證/openai.dpapi`（自訂輸出時與本機 API 憑證同目錄）。每次啟動後需在管理頁按「解鎖金鑰」，不會另跳系統授權視窗。同帳號下的其他程式若取得密文，仍可能解密。請勿共用帳號或搬移此檔，換機請重新輸入金鑰。
+   - **以下鑰匙圈機制適用於 macOS。**
    - **寫死單一鑰匙圈項目**：透過 `ctypes` 直接呼叫 macOS `Security.framework`（`程式/line_unreadcall/alerts/keychain.py`），查詢、儲存、修改與刪除皆固定指定唯一服務名稱 `line_unreadcall - OpenAI API key` 與帳號名稱 `openai`，寫入前並驗證 `sk-` 金鑰格式。
    - **絕不碰觸其他憑證**：不列舉鑰匙圈項目、不呼叫 `security` 命令列工具、不讀取 `OPENAI_API_KEY` 等環境變數、不讀取瀏覽器／SSH／系統其他密碼，亦絕不將金鑰寫入 `設定/reminder_settings.json`、設定匯出檔、SQLite 資料庫或任何日誌。
    - **空信任清單與每次人工解鎖**：建立鑰匙圈項目時傳入空的受信任應用程式清單（`SecAccessCreate` 空 ACL），不將 Python 加入免提示白名單。每次啟動程式預設為鎖定狀態（設定頁僅以 `read=False` 檢查項目是否存在，不讀取密文）；須由使用者於本機管理頁主動點擊「解鎖金鑰」並於 macOS 系統對話框授權（建議選擇 **僅允許一次**）後，金鑰才會載入行程記憶體。關閉 AI 審核、點擊「鎖定」或結束程式時立即清除記憶體引用；所有 HTTP 端點均不回傳金鑰明文。
@@ -30,7 +71,7 @@
 3. **通知與本機資料庫讀取方式（唯讀快照、白名單過濾、防覆寫）**
    - **原始來源全程唯讀**：macOS 通知中心資料庫（`~/Library/Group Containers/group.com.apple.usernoted/db2/db`）、iPhone 通知轉送目錄（`group.com.apple.UserNotifications`）與 Linphone 訊息庫（`~/Library/Application Support/linphone/linphone.db`）均以唯讀（`O_RDONLY`）存取。
    - **私有暫存快照隔離**：讀取外部即時 SQLite 時，先將主檔與 `-wal`／`-journal` 複製至私有暫存目錄，再以 `?mode=ro`、`PRAGMA query_only=ON`、`PRAGMA trusted_schema=OFF` 解析（`程式/line_unreadcall/notifications/source_sqlite.py`），不接觸原應用程式的 `-shm` 共享記憶體檔，並防範惡意 SQLite schema／trigger 執行。
-   - **嚴格 App 白名單與解析上限**：僅解析 Bundle ID 為 `jp.naver.line.mac`、`jp.naver.line`（LINE）與 `com.apple.MobileSMS`（訊息）的通知（iPhone 轉送僅讀取 `jp.naver.line` 對應目錄），其他 App 通知內容一律忽略不入庫；二進位 plist 解析設有檔案大小與遞迴深度上限，且不實例化封存類別（`程式/line_unreadcall/notifications/line_watch.py`、`iphone_notifications.py`）。
+   - **Mac App 白名單與解析上限**：僅解析 Bundle ID 為 `jp.naver.line.mac`、`jp.naver.line`（LINE）與 `com.apple.MobileSMS`（訊息）的通知（iPhone 轉送僅讀取 `jp.naver.line` 對應目錄），其他 App 通知內容一律忽略不入庫；二進位 plist 解析設有檔案大小與遞迴深度上限，且不實例化封存類別（`程式/line_unreadcall/notifications/line_watch.py`、`iphone_notifications.py`）。
    - **輸出路徑防護**：啟動前透過 `protect_inputs` 比對真實路徑與檔案 `st_dev`／`st_ino`，禁止輸出檔或設定檔指向上游通知目錄、Linphone 目錄或符號連結（Symlink）。
 
 4. **對外網路連線範圍、抗提示詞注入與 Linphone 憑證邊界**
@@ -41,12 +82,12 @@
 5. **本機管理伺服器、檔案權限與部署建議**
    - **僅綁定本機迴路**：HTTP 伺服器僅監聽 `127.0.0.1`（預設埠 `8765`），強制驗證 `Host`（限 `127.0.0.1`／`localhost`）與 `Origin` 標頭以阻擋外部連線、DNS Rebinding 與跨站請求偽造（CSRF），並附帶嚴格 `Content-Security-Policy` 與 `Cache-Control: no-store`（`程式/line_unreadcall/dashboard.py`）。
    - **管理與唯讀 Token 分離**：修改提醒設定與管理金鑰僅限「一鍵啟動」當次於記憶體隨機產生的單次 `ui_key`（32 bytes 亂數，經網址 `#session=` 傳入本機瀏覽器後立即由前端從網址列移除，不寫入磁碟）；落盤的 `資料/憑證/local-api.token` 僅具 `GET /api/v1/status` 與 `GET /api/v1/notifications` 唯讀權限。
-   - **最小檔案權限與防誤傳**：啟動腳本設定 `umask 077`，本機資料夾以 `0700`、收件匣資料庫與憑證檔以 `0600` 建立（僅當前系統帳號可讀寫）。`.gitignore` 與移機包建置腳本（`工具/移機/建立移機包.py`）皆採白名單機制，預設排除 `資料/`、設定 JSON、SQLite、Token、`linphonerc*` 與私人提示詞。
+   - **檔案權限與防誤傳**：Mac 啟動腳本設定 `umask 077`，本機資料夾以 `0700`、收件匣資料庫與憑證檔以 `0600` 建立。Windows 使用資料夾繼承的存取權限，收件匣與唯讀 Token 未另行加密，請勿放在共用位置。`.gitignore` 與移機包建置腳本（`工具/移機/建立移機包.py`）皆採白名單機制，預設排除 `資料/`、設定 JSON、SQLite、Token、DPAPI 密文、`linphonerc*` 與私人提示詞。
    - **系統權限與帳號隔離建議**：macOS 讀取系統通知中心需授予執行用終端機「完全取用磁碟（Full Disk Access）」權限；若與他人或外部協作程式共用主機，請使用獨立的作業系統帳號執行，並避免將包含真實人員名單、案件資訊或收件匣副本的檔案提交至版本控制系統。
 
 ---
 
-雙擊最外層的 [一鍵啟動.command](一鍵啟動.command) 啟動程式，離開電腦前請核對[出門前檢查清單](#出門前檢查清單)。
+Windows 請雙擊 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)。Mac 請雙擊 [一鍵啟動_for_MAC.command](一鍵啟動_for_MAC.command)，離開電腦前請核對 [Mac 出門前檢查清單](#mac-出門前檢查清單)。
 
 | 要做什麼 | 去哪裡 |
 | --- | --- |
@@ -60,7 +101,7 @@
 
 ## 在這台 Mac 啟動
 
-1. 如果上一版已經在跑，在那個終端機按 **Control-C**。首次啟動會自動將尚留在最外層的舊版檔案搬到分類好的資料夾。雙擊 [一鍵啟動.command](一鍵啟動.command)，終端機會檢查 Python 3.9 以上、Linphone 安裝、手機 SIP 位址、通知條件與本機加密設定，再開啟有設定權限的瀏覽器分頁。
+1. 如果上一版已經在跑，在那個終端機按 **Control-C**。首次啟動會自動將尚留在最外層的舊版檔案搬到分類好的資料夾。雙擊 [一鍵啟動_for_MAC.command](一鍵啟動_for_MAC.command)，終端機會檢查 Python 3.9 以上、Linphone 安裝、手機 SIP 位址、通知條件與本機加密設定，再開啟有設定權限的瀏覽器分頁。
 2. 登入 Mac 版 LINE 和 Linphone，確認 LINE 能收到通知、Linphone 的預設帳號已註冊。保持 Mac 清醒並連網，讓兩個 App 和終端機持續執行。
 3. 到 **電話提醒** 開啟並儲存。第一次測試可由手機 Linphone 傳送 `提醒開啟`。設定頁會顯示是否已收到。
 4. 若要測試直屬主管的即時提醒，將指定人員的撥號方式設為 **接到就打** 並儲存。請該人員傳一則新訊息，確認偵測後手機響鈴。冷靜期內可再傳一則，確認收件匣有收到。測試下一通前，請等通話結束與冷靜期屆滿，再傳新訊息。
@@ -116,14 +157,14 @@ Mac 通知中心和 iPhone 轉送來源提供通知預覽。啟用「接到就�
 
 | 位置 | 存取方式 |
 | --- | --- |
-| Mac 通知中心、iPhone 轉送與 Linphone 訊息庫 | 原始檔案以唯讀開啟。SQLite 只解析私有暫存快照，包含當時的 WAL，不接觸來源的共享記憶體檔。 |
+| Windows 或 Mac 通知中心、iPhone 轉送與 Linphone 訊息庫 | 原始檔案以唯讀開啟。SQLite 只解析私有暫存快照，包含當時的 WAL，不接觸來源的共享記憶體檔。 |
 | `資料/收件匣/notification_messages.sqlite3` | 擷取程式寫入本機收件匣副本。HTML 和協作 API 以唯讀連線查閱副本及既有審核結果。 |
 | `設定/reminder_settings.json` | 由啟動檔開啟的本機控制頁可儲存提醒設定。Linphone 指令只改這裡的提醒開關。 |
-| OpenAI 金鑰 | 由本機控制頁直接存入 macOS 鑰匙圈。協作 API 無法讀取或設定此金鑰。 |
+| OpenAI 金鑰 | 由本機控制頁存入 macOS 鑰匙圈，或使用 Windows DPAPI 加密儲存。協作 API 無法讀取或設定此金鑰。 |
 
 協作程式可從 **API 串接** 複製唯讀 Bearer 金鑰，或讀取本機的 `資料/憑證/local-api.token`。API 位址為 `http://127.0.0.1:8765/api/v1`，提供 `GET /status` 和 `GET /notifications`。舊版領取及寫回審核結果的端點已關閉。
 
-如需只開收件匣，且已有擷取檔，可執行 `./一鍵啟動.command --view-only`。
+如需只開收件匣，且已有擷取檔，可執行 `./一鍵啟動_for_MAC.command --view-only`。
 
 ## 個人、群組與排程
 
@@ -150,7 +191,7 @@ Mac 通知中心和 iPhone 轉送來源提供通知預覽。啟用「接到就�
 
 **系統提示詞** 適用於所有 AI 審核，預設唯讀。勾選風險提示後可編輯或還原，儲存後會重新鎖定。自訂時請保留通知僅作為資料的指示與 JSON 格式。Python 只接受 `{"call":true}` 或 `{"call":false}`。額外理由、純文字或非布林值會使該批審核失敗，不觸發撥號。
 
-專案只需要 Python 3.9 以上的標準函式庫。選好模型並儲存 AI 開關後，於「OpenAI 金鑰」新增或更換金鑰，按「解鎖金鑰」，在 macOS 鑰匙圈提示選 **僅允許一次**。停用 AI 或按「鎖定」可立即停用目前的金鑰存取。「刪除金鑰」會移除鑰匙圈項目。協作 API 和匯出檔均不提供 OpenAI 金鑰。解鎖後，審核程序須在記憶體持有金鑰才能發送請求。若協作者可以修改並執行此程序，或控制你的登入工作階段，應將正式服務與協作放在不同系統帳號，並由你控制正式程式更新。
+專案只需要 Python 3.9 以上的標準函式庫。選好模型並儲存 AI 開關後，於「OpenAI 金鑰」新增或更換金鑰，按「解鎖金鑰」，在 macOS 鑰匙圈提示選 **僅允許一次**。停用 AI 或按「鎖定」可立即停用目前的金鑰存取。「刪除金鑰」會移除鑰匙圈項目或 Windows 加密檔。協作 API 和匯出檔均不提供 OpenAI 金鑰。解鎖後，審核程序須在記憶體持有金鑰才能發送請求。若協作者可以修改並執行此程序，或控制你的登入工作階段，應將正式服務與協作放在不同系統帳號，並由你控制正式程式更新。
 
 `.gitignore` 會排除本機提醒 JSON、自訂設定方案（`設定/設定檔/`）、自訂提示詞、通知資料和憑證。共用預設提示詞與空白設定範例可放進 Git。
 
@@ -172,18 +213,19 @@ Mac 通知中心和 iPhone 轉送來源提供通知預覽。啟用「接到就�
 
 ## 搬到其他電腦
 
-要改名或搬移整個專案，請先關閉收件匣和擷取程式，再一起搬動程式、設定與資料。啟動檔會從自己的位置找到專案，設定、收件匣、診斷和憑證都沿用相對於專案根目錄的原位置。搬好後重新開啟 [一鍵啟動.command](一鍵啟動.command)。
+要改名或搬移整個專案，請先關閉收件匣和擷取程式，再一起搬動程式、設定與資料。啟動檔會從自己的位置找到專案，設定、收件匣、診斷和憑證都沿用相對於專案根目錄的原位置。搬好後依平台開啟 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd) 或 [一鍵啟動_for_MAC.command](一鍵啟動_for_MAC.command)。
 
 可在舊電腦的「電話提醒 → 搬移提醒設定」匯出 JSON。在新電腦解壓移機包並啟動後，匯入這份檔案、核對手機及桌面 SIP 帳號，再按「儲存提醒設定」。匯出檔含聯絡人及私人提示詞，請保存在私人位置。換手機只需改手機 SIP。桌面 SIP 可限制手機遙控的接收帳號，撥出帳號由 Linphone 的預設帳號決定。
 
 自訂來源路徑可將 `設定/machine.example.json` 複製為 `設定/machine.local.json`，再填入相對於該 JSON 所在資料夾的路徑。留白使用系統預設。命令列參數優先，使用啟動檔時，命令列的相對路徑從專案根目錄計算。直接執行 Python 時，命令列的相對路徑從當前工作目錄計算。
 
-手動搬移時，解開 `工具/移機/line_unreadcall_portable.zip`，再視需要帶上同版本的 `設定/reminder_settings.json`、`設定/設定檔/` 與 `資料/收件匣/`。搬收件匣前先停止擷取與提醒。每台電腦依本機系統權限讀取通知，OpenAI 金鑰需在新 Mac 的鑰匙圈重新填寫。可用 `工具/診斷/檢查連線.command` 檢查 Mac 上的通知和 Linphone 來源。
+手動搬移時，解開 `工具/移機/line_unreadcall_portable.zip`，再視需要帶上同版本的 `設定/reminder_settings.json`、`設定/設定檔/` 與 `資料/收件匣/`。搬收件匣前先停止擷取與提醒。每台電腦依本機系統權限讀取通知，OpenAI 金鑰需在新電腦重新填寫，請勿搬移 `資料/憑證/`。可用 `工具/診斷/檢查連線.command` 檢查 Mac 上的通知和 Linphone 來源。
 
 | 系統 | 啟動與資料來源 |
 | --- | --- |
-| macOS | 雙擊 [一鍵啟動.command](一鍵啟動.command)。自動使用 Mac 通知中心、iPhone 轉送和桌面 Linphone 的預設路徑。如需調整可用 `--db`、`--mirror-dir`、`--linphone-db`。若 Mac 報權限不足，請確認執行用的終端機仍有原先授予的「完全取用磁碟」權限。 |
-| Windows / Linux | 在本機路徑設定填入 `notification_feed`。Windows 可雙擊 `工具/Windows啟動.cmd`，Linux 執行 `./一鍵啟動.command`，也可使用 `python -B 程式/啟動.py --notification-feed <本機來源檔>`。由該系統的整合程式提供唯讀 JSON，並安裝可處理 `sip-linphone:` 的桌面 Linphone。Linphone 資料路徑不同時加 `--linphone-db <路徑>`。這兩個系統的通知擷取程式及金鑰儲存需依環境接入。 |
+| macOS | 雙擊 [一鍵啟動_for_MAC.command](一鍵啟動_for_MAC.command)。自動使用 Mac 通知中心、iPhone 轉送和桌面 Linphone 的預設路徑。如需調整可用 `--db`、`--mirror-dir`、`--linphone-db`。若 Mac 報權限不足，請確認執行用的終端機仍有原先授予的「完全取用磁碟」權限。 |
+| Windows | 雙擊 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)。預設使用 Windows 通知中心和 `%LOCALAPPDATA%\linphone\linphone.db`。可用 `--db` 和 `--linphone-db` 自訂來源，或指定 `--notification-feed` 改讀 JSON。 |
+| Linux | 在本機路徑設定填入 `notification_feed` 後執行 `./一鍵啟動_for_MAC.command`，或使用 `python3 -B 程式/啟動.py --notification-feed <本機來源檔>`。需另行提供唯讀 JSON 及能處理 `sip-linphone:` 的桌面 Linphone，尚未提供系統金鑰儲存。 |
 
 `--settings` 可指定另一份提醒設定。若只搬程式，可在新電腦的 HTML 重新輸入設定。提醒計時、規則和去重與作業系統的通知讀取方式分開。
 
@@ -207,6 +249,13 @@ Mac 通知中心和 iPhone 轉送來源提供通知預覽。啟用「接到就�
 ```
 
 ## 測試和參考
+
+Windows 在專案根目錄用 PowerShell 執行測試。全程使用暫存資料與模擬撥號。
+
+```powershell
+$env:PYTHONPATH = "程式"
+python -X utf8 -B -m unittest discover -s 測試
+```
 
 - [執行測試.command](工具/執行測試.command) 使用暫存通知、Linphone 訊息庫與模擬撥號。
 - [檢查通知筆數.command](工具/診斷/檢查通知筆數.command) 只取通知筆數，結果另存到 `資料/診斷/`。

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "line_unreadcall 唯讀通知 API",
-    "version": "2.1.0",
+    "version": "2.2.2",
     "description": "使用同一台電腦的 Bearer 金鑰讀取通知、來源與既有審核結果。",
     "license": {
       "name": "GNU Affero General Public License v3.0 or later",
@@ -117,6 +117,7 @@
             "enum": [
               "iphone_mirror",
               "mac_notification_center",
+              "windows_notification_center",
               "read_only_feed"
             ]
           }
@@ -202,7 +203,11 @@
                         },
                         "native": {
                           "type": "string",
-                          "description": "Mac 原生通知資料庫狀態"
+                          "description": "本機通知資料庫狀態"
+                        },
+                        "source": {
+                          "type": "string",
+                          "description": "提供診斷的通知來源"
                         }
                       },
                       "required": [

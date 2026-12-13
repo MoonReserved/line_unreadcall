@@ -3,6 +3,7 @@
 import concurrent.futures
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -286,7 +287,8 @@ class TestReview(unittest.TestCase):
     def test_private_stable_key(self):
         path = self.db.parent / 'token'
         self.assertEqual(local_key(path), local_key(path))
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        if os.name == 'posix':
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_review_filters_exclude_old_and_unrelated_messages(self):
         with review.connect(self.db) as db:

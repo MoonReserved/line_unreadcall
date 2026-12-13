@@ -1,6 +1,6 @@
 # Copyright (C) 2026 黃郁翔
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
-"""Locate the installed Mac client and verify the native SDK before loading it."""
+"""Locate desktop clients and verify the Mac SDK before loading it."""
 import os
 import plistlib
 import re
@@ -12,6 +12,21 @@ MAC_CONFIG = Path.home() / 'Library/Preferences/linphone/linphonerc'
 MAC_ROOTS = (Path('/Applications'), Path.home() / 'Applications')
 SIGNATURE = ('anchor apple generic and identifier "com.belledonnecommunications.linphone" '
              'and certificate leaf[subject.OU] = "Z2V957B3D6"')
+
+
+def windows_executable():
+    """Do not search PATH or execute a user-defined URI handler."""
+    for variable in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)'):
+        root = Path(os.environ.get(variable, ''))
+        if not root.is_absolute():
+            continue
+        binary = root / 'Linphone/bin/linphone.exe'
+        try:
+            if binary.is_file() and binary.resolve(strict=True) == binary:
+                return binary
+        except (OSError, RuntimeError):
+            continue
+    return None
 
 
 def find_bundle(roots):
