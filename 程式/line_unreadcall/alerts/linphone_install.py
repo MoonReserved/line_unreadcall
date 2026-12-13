@@ -1,11 +1,15 @@
 # Copyright (C) 2026 黃郁翔
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
-"""Locate desktop clients and verify the Mac SDK before loading it."""
+"""Locate installed desktop SDKs without searching the working directory or PATH."""
+import ctypes
 import os
 import plistlib
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+from ..machine import windows_local
 
 MAC_BUNDLE_ID = 'com.belledonnecommunications.linphone'
 MAC_CONFIG = Path.home() / 'Library/Preferences/linphone/linphonerc'
@@ -14,19 +18,45 @@ SIGNATURE = ('anchor apple generic and identifier "com.belledonnecommunications.
              'and certificate leaf[subject.OU] = "Z2V957B3D6"')
 
 
+def desktop_config():
+    return windows_local() / 'linphone/linphonerc' if sys.platform == 'win32' else MAC_CONFIG
+
+
+def windows_program_files():
+    # Ask Windows for the native Program Files folder. Environment variables
+    # must not redirect a worker handling SIP credentials to arbitrary DLLs.
+    shell = ctypes.WinDLL('shell32.dll', winmode=0x800)
+    get_folder = shell.SHGetFolderPathW
+    get_folder.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p]
+    get_folder.restype = ctypes.c_long
+    path = ctypes.create_unicode_buffer(260)
+    if get_folder(None, 0x0026, None, 0, path) == 0:  # CSIDL_PROGRAM_FILES
+        return Path(path.value)
+    raise FileNotFoundError('找不到 Windows Program Files')
+
+
 def windows_executable():
-    """Do not search PATH or execute a user-defined URI handler."""
-    for variable in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)'):
-        root = Path(os.environ.get(variable, ''))
-        if not root.is_absolute():
-            continue
+    try:
+        root = windows_program_files()
         binary = root / 'Linphone/bin/linphone.exe'
-        try:
-            if binary.is_file() and binary.resolve(strict=True) == binary:
-                return binary
-        except (OSError, RuntimeError):
-            continue
+        if root.is_absolute() and binary.is_file() and binary.resolve(strict=True) == binary:
+            return binary
+    except (OSError, RuntimeError):
+        pass
     return None
+
+
+def windows_sdk_root():
+    executable = windows_executable()
+    if not executable:
+        raise FileNotFoundError('請在 Program Files 安裝與 Python 位元相符的 Linphone 桌面版')
+    root = executable.parents[1]
+    for name in ('bin/liblinphone.dll', 'bin/bctoolbox.dll', 'share/linphone/rootca.pem',
+                 'lib/mediastreamer/plugins/libmswasapi.dll'):
+        path = root / name
+        if not path.is_file() or path.resolve(strict=True) != path:
+            raise FileNotFoundError('Linphone SDK 檔案不完整或路徑無效')
+    return root
 
 
 def find_bundle(roots):

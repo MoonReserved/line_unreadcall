@@ -1,11 +1,14 @@
 # Copyright (C) 2026 黃郁翔
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
-"""Read an existing Mac account and run Liblinphone in a private worker process."""
+"""Read one desktop account and run Liblinphone in a private worker process."""
 import configparser
+import ctypes
 import hashlib
 import io
+import locale
 import os
 import re
+import sys
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -14,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .linphone_adapter import canonical_sender
+from .linphone_install import windows_sdk_root
 
 MAC_FRAMEWORKS = Path(os.environ.get('LINE_UNREADCALL_SDK_FRAMEWORKS', '/Applications/Linphone.app/Contents/Frameworks'))
 SDK_DIR = MAC_FRAMEWORKS / 'linphone.framework'
@@ -26,6 +30,18 @@ class DesktopProfile:
     proxy: dict
     credentials: list
     media: dict
+
+
+def tls_route(value):
+    """Accept one secure SIP route, rejecting conflicting transport parameters."""
+    uri = value.strip().casefold()
+    if uri.startswith('<') and uri.endswith('>'):
+        uri = uri[1:-1]
+    if not re.fullmatch(r'sips?:[^<>,?\s]+', uri):
+        return False
+    server, *params = uri.split(';')
+    transports = [item for item in params if item.partition('=')[0] == 'transport']
+    return transports == ['transport=tls'] if transports else server.startswith('sips:')
 
 
 def desktop_profile(path, local=None):
@@ -59,9 +75,8 @@ def desktop_profile(path, local=None):
     settings = {key: proxy[key] for key in ('reg_proxy', 'reg_route', 'reg_identity', 'realm',
                                            'conference_factory_uri', 'lime_server_url', 'lime_algo')
                 if key in proxy}
-    tls = re.compile(r'sips:|;transport=tls(?:[;>]|$)', re.I)
-    if (not tls.search(settings.get('reg_proxy', ''))
-            or settings.get('reg_route') and not tls.search(settings['reg_route'])):
+    if (not tls_route(settings.get('reg_proxy', ''))
+            or settings.get('reg_route') and not tls_route(settings['reg_route'])):
         raise ValueError('桌面帳號缺少 TLS 設定')
     if not voice and (not settings.get('lime_server_url', '').lower().startswith('https://')
                       or not settings.get('conference_factory_uri')):
@@ -84,13 +99,17 @@ def desktop_profile(path, local=None):
 
 @contextmanager
 def device_state(root, local):
-    import fcntl
-
     os.umask(0o077)
     folder = root / hashlib.sha256(local.encode()).hexdigest()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (folder / 'active.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (folder / 'active.lock').open('a+b') as lock:
+        if sys.platform == 'win32':
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         identifier = folder / 'device-id'
         try:
             device_id = str(uuid.UUID(identifier.read_text(encoding='ascii').strip()))
@@ -101,13 +120,13 @@ def device_state(root, local):
         yield folder, device_id
 
 
-def sdk_config(folder, device_id, profile, *, voice=False):
+def sdk_config(folder, device_id, profile, *, voice=False, root_ca=SDK_DIR / 'Resources/rootca.pem'):
     config = configparser.ConfigParser(interpolation=None)
     config['misc'] = {'uuid': device_id, 'auto_iterate': '0', 'hide_empty_chat_rooms': '0'}
     config['sip'] = {'default_proxy': '0', 'sip_tcp_port': '0', 'sip_udp_port': '0', 'sip_tls_port': '-1',
                      'verify_server_certs': '1', 'verify_server_cn': '1',
                      'linphone_specs': 'conference/2.0,ephemeral/1.1,groupchat/1.2,lime', 'use_cpim': '1',
-                     'root_ca': str(SDK_DIR / 'Resources/rootca.pem')}
+                     'root_ca': root_ca.as_posix()}
     config['proxy_0'] = profile.proxy | {'reg_sendregister': '1', 'reg_expires': '600', 'unregister_at_stop': '1',
                                         'publish': '0', 'push_notification_allowed': '0',
                                         'remote_push_notification_allowed': '0'}
@@ -119,7 +138,7 @@ def sdk_config(folder, device_id, profile, *, voice=False):
         config['rtp'] = {'accept_any_encryption': '0', 'audio_rtp_port': '-1'}
         config['video'] = {'capture': '0', 'automatically_initiate': '0', 'automatically_accept': '0'}
     else:
-        config['lime'] = {'x3dh_db_path': str(folder / 'x3dh.sqlite3')}
+        config['lime'] = {'x3dh_db_path': (folder / 'x3dh.sqlite3').as_posix()}
         config['proxy_0']['im_encryption_mandatory'] = '1'
     for index, auth in enumerate(profile.credentials):
         config[f'auth_info_{index}'] = auth
@@ -130,7 +149,22 @@ def sdk_config(folder, device_id, profile, *, voice=False):
 
 class SDK:
     def __init__(self, extra_functions):
-        library = CDLL(str(SDK_DIR / 'Versions/A/linphone'))
+        self.windows_root = None
+        if sys.platform == 'win32':
+            self.windows_root = windows_sdk_root()
+            self.root_ca = self.windows_root / 'share/linphone/rootca.pem'
+            # Native database paths use the C runtime locale even with Python -X utf8.
+            locale.setlocale(locale.LC_CTYPE, '.UTF8')
+            # This process is dedicated to one SDK operation. Limit subsequent
+            # native plugin dependency searches to System32 and Linphone's bin.
+            kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
+            if not kernel.SetDefaultDllDirectories(0xC00):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.dll_directory = os.add_dll_directory(str(self.windows_root / 'bin'))
+            library = CDLL(str(self.windows_root / 'bin/liblinphone.dll'), winmode=0x900)
+        else:
+            self.root_ca = SDK_DIR / 'Resources/rootca.pem'
+            library = CDLL(str(SDK_DIR / 'Versions/A/linphone'))
         pointer, integer, text, flag = c_void_p, c_int, c_char_p, c_ubyte
         core_functions = {
             'factory_get': (pointer, ()),
@@ -143,6 +177,8 @@ class SDK:
             'config_unref': (None, (pointer,)),
             'core_enable_auto_iterate': (None, (pointer, flag)),
             'core_enable_lime_x3dh': (None, (pointer, flag)),
+            'core_is_verify_server_certificates': (flag, (pointer,)),
+            'core_is_verify_server_cn': (flag, (pointer,)),
             'core_set_user_agent': (None, (pointer, text, text)),
             'core_set_max_calls': (None, (pointer, integer)),
             'core_start': (integer, (pointer,)),
@@ -156,6 +192,12 @@ class SDK:
             'address_weak_equal': (flag, (pointer, pointer)),
             'address_unref': (None, (pointer,)),
         }
+        if self.windows_root:
+            core_functions.update({
+                'factory_set_top_resources_dir': (None, (pointer, text)),
+                'factory_set_msplugins_dir': (None, (pointer, text)),
+                'factory_set_liblinphone_plugins_dir': (None, (pointer, text)),
+            })
         for name, (result, args) in (core_functions | extra_functions).items():
             self.bind(library, name, 'linphone_' + name, result, args)
 
@@ -163,6 +205,19 @@ class SDK:
         function = getattr(library, symbol)
         function.restype, function.argtypes = result, args
         setattr(self, name, function)
+
+    def configure_factory(self, folder):
+        factory = self.factory_get()
+        if self.windows_root:
+            root = self.windows_root
+            self.factory_set_top_resources_dir(factory, (root / 'share').as_posix().encode())
+            self.factory_set_msplugins_dir(factory, (root / 'lib/mediastreamer/plugins').as_posix().encode())
+            self.factory_set_liblinphone_plugins_dir(factory, (root / 'lib/liblinphone/plugins').as_posix().encode())
+        location = (folder.as_posix() + '/').encode()
+        self.factory_set_config_dir(factory, location)
+        self.factory_set_data_dir(factory, location)
+        self.factory_set_cache_dir(factory, location)
+        return factory
 
 
 def wait_for(sdk, core, check, seconds, failure, failed=lambda: False):
@@ -180,12 +235,8 @@ def registered_core(sdk, profile, peer, state, *, voice=False, cancelled=lambda:
     if profile.identity == peer:
         raise ValueError('Linphone 手機與桌面帳號須不同')
     with device_state(state.resolve(), profile.identity) as (folder, device_id), ExitStack() as cleanup:
-        factory = sdk.factory_get()
-        location = os.fsencode(str(folder) + os.sep)
-        sdk.factory_set_config_dir(factory, location)
-        sdk.factory_set_data_dir(factory, location)
-        sdk.factory_set_cache_dir(factory, location)
-        config = sdk.config_new_from_buffer(sdk_config(folder, device_id, profile, voice=voice))
+        factory = sdk.configure_factory(folder)
+        config = sdk.config_new_from_buffer(sdk_config(folder, device_id, profile, voice=voice, root_ca=sdk.root_ca))
         if not config:
             raise RuntimeError('Linphone 無法載入 SDK 設定')
         cleanup.callback(sdk.config_unref, config)
@@ -193,6 +244,8 @@ def registered_core(sdk, profile, peer, state, *, voice=False, cancelled=lambda:
         if not core:
             raise RuntimeError('Linphone 無法初始化 SDK')
         cleanup.callback(sdk.core_unref, core)
+        if not sdk.core_is_verify_server_certificates(core) or not sdk.core_is_verify_server_cn(core):
+            raise RuntimeError('Linphone 無法啟用 TLS 憑證驗證')
         sdk.core_enable_auto_iterate(core, False)
         sdk.core_set_user_agent(core, b'line_unreadcall_call' if voice else b'line_unreadcall_reply', b'1.0')
         sdk.core_set_max_calls(core, 1 if voice else 0)

@@ -14,6 +14,8 @@ from unittest.mock import Mock, patch
 from line_unreadcall import dashboard, machine, review_api
 from line_unreadcall.alerts import linphone_adapter, linphone_diagnostics, linphone_install
 from line_unreadcall.alerts.keychain import VaultError
+from line_unreadcall.alerts.linphone_call import parent_disconnected
+from line_unreadcall.alerts.linphone_sdk import device_state
 from line_unreadcall.alerts.reminders import Reminders, match_route
 from line_unreadcall.alerts.windows_vault import WindowsVault
 from line_unreadcall.notifications import windows_notifications as win
@@ -38,6 +40,9 @@ class WindowsTests(unittest.TestCase):
             'LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432')})
         env.start()
         self.addCleanup(env.stop)
+        program_files = patch.object(linphone_install, 'windows_program_files', return_value=self.root)
+        program_files.start()
+        self.addCleanup(program_files.stop)
         self.source = machine.windows_notifications_db()
         self.source.parent.mkdir(parents=True)
         self.db = sqlite3.connect(self.source)
@@ -271,7 +276,7 @@ class WindowsTests(unittest.TestCase):
         self.assertFalse((self.root / 'out.sqlite3').exists())
         self.assertFalse((self.root / 'local-api.token').exists())
 
-    def test_dial_only_targets_installed_desktop_without_shell(self):
+    def test_missing_sdk_never_falls_back_to_the_desktop_uri(self):
         with patch.object(sys, 'platform', 'win32'), patch.object(linphone_adapter.subprocess, 'Popen') as launch:
             phone = linphone_adapter.Linphone(self.root / 'missing')
             self.addCleanup(phone.close)
@@ -284,11 +289,101 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(linphone_install.windows_executable(), binary)
             with self.assertRaises(ValueError):
                 phone.call('sip:test@example.org?linphone-action=show')
+            with self.assertRaises(FileNotFoundError):
+                phone.call('sip:test@example.org')
+            message = linphone_adapter.ControlMessage('sip:test@example.org', 'sip:desk@example.org', '提醒關閉')
+            phone._send_reply(message, '【LINE 提醒】電話提醒已關閉。')
+            self.assertEqual(phone.reply_status, 'failed')
             launch.assert_not_called()
-            self.assertEqual(phone.call('sip:test@example.org'), 'handed_off')
-            self.assertEqual(launch.call_args.args[0],
-                             [str(binary), 'sip-linphone:test@example.org?linphone-action=call'])
-            self.assertFalse(launch.call_args.kwargs.get('shell'))
+            report = linphone_diagnostics.inspect('missing', False, phone.db)
+            self.assertEqual(report['windows_sdk'], 'missing')
+            self.assertIn('找不到完整', list(linphone_diagnostics.startup_lines(report))[-1])
+
+    def sdk_files(self):
+        for name in ('bin/linphone.exe', 'bin/liblinphone.dll', 'bin/bctoolbox.dll',
+                     'share/linphone/rootca.pem', 'lib/mediastreamer/plugins/libmswasapi.dll'):
+            path = self.root / 'Linphone' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def test_windows_sdk_worker_driven_by_line_preview_reports_call_result(self):
+        self.sdk_files()
+        with (patch.object(sys, 'platform', 'win32'),
+              patch.object(linphone_adapter.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True),
+              patch.object(linphone_adapter.subprocess, 'Popen') as launch):
+            phone = linphone_adapter.Linphone(self.root / 'missing', call_dir=self.root / '撥號')
+            self.addCleanup(phone.close)
+            report = linphone_diagnostics.inspect('configured', True, phone.db)
+            self.assertEqual((report['automatic_dial'], report['windows_sdk']), ('srtp', 'missing_profile'))
+            profile = linphone_install.desktop_config()
+            profile.parent.mkdir(parents=True, exist_ok=True)
+            profile.touch()
+            report = linphone_diagnostics.inspect('configured', True, phone.db)
+            self.assertEqual(report['windows_sdk'], 'found')
+            self.assertIn('強制 SRTP', list(linphone_diagnostics.startup_lines(report))[-1])
+            now = 1000
+            reminders = Reminders(self.root / 'test.json', phone, Mock(), wall=lambda: now, clock=lambda: now)
+            self.addCleanup(reminders.close)
+            reminders.change({'enabled': True, 'phone_sip': 'sip:test@example.org', 'groups': ['甲組'],
+                              'group_policies': {'甲組': {'call_mode': 'immediate'}}})
+            self.insert()
+            now = 1002
+            reminders.tick(self.reader.poll(self.archive)[0])
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[0][-1], 'line_unreadcall.alerts.linphone_call')
+            self.assertNotIn('sip:test@example.org', ' '.join(launch.call_args.args[0]))
+            worker = launch.return_value
+            self.assertEqual(json.loads(worker.stdin.write.call_args.args[0]),
+                             {'peer': 'sip:test@example.org', 'state': str(phone.call_dir)})
+            with self.assertRaises(BlockingIOError):
+                phone.call('sip:test@example.org')
+            worker.poll.return_value = None
+            self.assertEqual(reminders.snapshot()['last_dial']['result'], 'dialing')
+            worker.poll.return_value = linphone_adapter.CallExit.REJECTED
+            self.assertEqual(reminders.snapshot()['last_dial']['result'], 'rejected')
+            worker.stdin.close.assert_called_once()
+
+    def test_windows_reply_uses_receiving_account_and_private_worker(self):
+        self.sdk_files()
+        with (patch.object(sys, 'platform', 'win32'),
+              patch.object(linphone_adapter.subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True),
+              patch.object(linphone_adapter.subprocess, 'run') as run):
+            phone = linphone_adapter.Linphone(self.root / 'missing', reply_dir=self.root / '回覆')
+            self.addCleanup(phone.close)
+            self.assertEqual(phone.reply_status, 'waiting')
+            message = linphone_adapter.ControlMessage('sip:phone@example.org', 'sip:desk@example.org', '提醒關閉')
+            reminders = Reminders(self.root / 'test.json', phone, Mock())
+            self.addCleanup(reminders.close)
+            reminders.change({'phone_sip': message.peer, 'desktop_sip': message.local})
+            with patch.object(phone, 'controls', return_value=[message]):
+                reminders.tick({})
+            phone.replies.shutdown(wait=True)
+            self.assertEqual(phone.reply_status, 'accepted')
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], 'line_unreadcall.alerts.linphone_reply')
+            self.assertEqual(json.loads(run.call_args.kwargs['input']),
+                             {'peer': message.peer, 'local': message.local,
+                              'text': '【LINE 提醒】電話提醒已關閉。', 'state': str(phone.reply_dir)})
+
+    @unittest.skipUnless(os.name == 'nt', 'Requires Windows pipe and file locking')
+    def test_worker_device_lock_and_parent_shutdown(self):
+        import time
+        root, local = self.root / '資料' / '憑證', 'sip:test@example.org'
+        with device_state(root, local) as first:
+            with self.assertRaises(OSError), device_state(root, local):
+                self.fail('another worker acquired the same device')
+        with device_state(root, local) as second:
+            self.assertEqual(first, second)
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, 'rb') as reader:
+            with os.fdopen(write_fd, 'wb'):
+                closed = parent_disconnected(reader)
+                self.assertFalse(closed())
+            for _ in range(100):
+                if closed():
+                    break
+                time.sleep(0.01)
+            self.assertTrue(closed())
 
     @unittest.skipUnless(os.name == 'nt', 'Requires Windows DPAPI')
     def test_windows_vault_synthetic_key_only(self):

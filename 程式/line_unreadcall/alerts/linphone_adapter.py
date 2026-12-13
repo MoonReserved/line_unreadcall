@@ -17,7 +17,7 @@ from ..notifications.source_sqlite import snapshot, source_version
 from ..machine import windows_local
 from ..paths import LOCAL_API_TOKEN, PROGRAM_DIR, ROOT
 from .reminder_config import sip_address
-from .linphone_install import verified_frameworks, windows_executable
+from .linphone_install import verified_frameworks, windows_sdk_root
 
 COMMANDS = {'提醒開啟': True, '提醒關閉': False}
 REPLY_PREFIX = '【LINE 提醒】'
@@ -36,9 +36,22 @@ class CallExit(IntEnum):
 
 
 def sdk_environment():
+    if sys.platform == 'win32':
+        windows_sdk_root()  # Fail before spawning. The worker verifies its own paths again.
+        return os.environ.copy()
     frameworks = str(verified_frameworks())
     return os.environ | {'DYLD_FRAMEWORK_PATH': frameworks, 'DYLD_LIBRARY_PATH': frameworks,
                          'LINE_UNREADCALL_SDK_FRAMEWORKS': frameworks}
+
+
+def worker_command(module):
+    return [sys.executable, '-E', '-S', '-B', '-X', 'utf8', '-m', 'line_unreadcall.alerts.' + module]
+
+
+def worker_options():
+    if sys.platform == 'win32':
+        return {'creationflags': subprocess.CREATE_NO_WINDOW}
+    return {'start_new_session': True}
 
 
 @dataclass(frozen=True)
@@ -77,7 +90,7 @@ class Linphone:
         self.reply_dir = reply_dir
         self.call_dir = call_dir
         self.call_process = None
-        self.reply_status = 'waiting' if sys.platform == 'darwin' else 'unsupported'
+        self.reply_status = 'waiting' if sys.platform in ('darwin', 'win32') else 'unsupported'
         self.reply_slots = threading.BoundedSemaphore(16)
         self.replies = ThreadPoolExecutor(max_workers=1, thread_name_prefix='Linphone 回覆')
 
@@ -142,7 +155,7 @@ class Linphone:
         return list(messages.values())
 
     def reply(self, message, text):
-        if sys.platform != 'darwin':
+        if sys.platform not in ('darwin', 'win32'):
             self.reply_status = 'unsupported'
             return
         if not self.reply_slots.acquire(blocking=False):
@@ -160,9 +173,10 @@ class Linphone:
         payload = json.dumps({'peer': message.peer, 'local': message.local,
                               'text': text, 'state': str(self.reply_dir)})
         try:
-            subprocess.run([sys.executable, '-B', '-m', 'line_unreadcall.alerts.linphone_reply'],
+            subprocess.run(worker_command('linphone_reply'),
                            cwd=WORKER_DIR, env=sdk_environment(), input=payload, text=True,
-                           timeout=36, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           timeout=40, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           **worker_options())
         except (OSError, subprocess.SubprocessError):
             self.reply_status = 'failed'
         else:
@@ -170,15 +184,14 @@ class Linphone:
 
     def call(self, destination):
         address = sip_address(destination)
-        if sys.platform == 'darwin':
+        if sys.platform in ('darwin', 'win32'):
             if self.call_process is not None:
                 raise BlockingIOError('已有一通 Linphone 自動通話')
             env = sdk_environment()
             payload = json.dumps({'peer': address, 'state': str(self.call_dir)}) + '\n'
             self.call_process = subprocess.Popen(
-                [sys.executable, '-B', '-m', 'line_unreadcall.alerts.linphone_call'],
-                cwd=WORKER_DIR, env=env, stdin=subprocess.PIPE, text=True, start_new_session=True,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                worker_command('linphone_call'), cwd=WORKER_DIR, env=env, stdin=subprocess.PIPE,
+                text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **worker_options(),
             )
             try:
                 # Keep stdin open so the isolated worker can detect shutdown or a lost parent.
@@ -189,14 +202,7 @@ class Linphone:
                 raise
             return 'dialing'
         uri = 'sip-linphone:' + address.removeprefix('sip:') + '?linphone-action=call'
-        if sys.platform == 'win32':
-            binary = windows_executable()
-            if binary is None:
-                raise FileNotFoundError('請先在 Program Files 安裝 Linphone 桌面版')
-            subprocess.Popen([str(binary), uri], cwd=binary.parent, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            subprocess.run(['xdg-open', uri], check=True, timeout=8, capture_output=True)
+        subprocess.run(['xdg-open', uri], check=True, timeout=8, capture_output=True)
         return 'handed_off'
 
     def call_result(self):

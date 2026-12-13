@@ -28,7 +28,7 @@ from .paths import (ARCHIVE_FILE, DEFAULT_PROMPT_FILE, LOCAL_API_TOKEN, ROOT,
                     SETTINGS_FILE, SOURCE_REPORT, WEB_DIR)
 from .notifications.iphone_notifications import DEFAULT_MIRROR
 from .notifications.line_watch import DEFAULT_DB
-from .alerts.linphone_install import MAC_CONFIG
+from .alerts.linphone_install import desktop_config
 from .alerts.linphone_adapter import Linphone, default_db
 from .notifications.notification_source import FileNotifications, MacNotifications, supervise
 from .notifications.windows_notifications import WindowsNotifications
@@ -37,6 +37,7 @@ from .alerts.reminders import Reminders
 STATIC = {'/': (WEB_DIR / 'dashboard.html', 'text/html; charset=utf-8'),
           '/app.js': (WEB_DIR / 'dashboard.js', 'text/javascript; charset=utf-8'),
           '/style.css': (WEB_DIR / 'dashboard.css', 'text/css; charset=utf-8'),
+          '/line-windows-notifications.png': (WEB_DIR / 'line-windows-notifications.png', 'image/png'),
           '/openapi.json': (WEB_DIR / 'openapi.json', 'application/json; charset=utf-8'),
           '/LICENSE': (Path('LICENSE'), 'text/plain; charset=utf-8')}
 
@@ -283,7 +284,7 @@ def main():
     if windows:
         vault_path = token.with_name('openai.dpapi')
         outputs.append(vault_path)
-    sources = [args.db, args.linphone_db, profile, MAC_CONFIG, default_db(), DEFAULT_DB]
+    sources = [args.db, args.linphone_db, profile, desktop_config(), default_db(), DEFAULT_DB]
     if args.notification_feed:
         sources.append(args.notification_feed)
     stop = threading.Event()
@@ -304,7 +305,8 @@ def main():
                              ensure_ascii=False))
             ready = (report_state['status'] == 'active' and phone.status == 'ready'
                      and diagnostics['app']['status'] != 'missing' and diagnostics['destination'] == 'configured'
-                     and diagnostics['has_rules'] and not diagnostics.get('incompatible_warning'))
+                     and diagnostics['has_rules'] and not diagnostics.get('incompatible_warning')
+                     and diagnostics.get('windows_sdk', 'found') == 'found')
             return 0 if ready else 1
         if not args.view_only:
             print('啟動檢查（在網頁的「撥號診斷」可重新檢查）', flush=True)

@@ -22,7 +22,7 @@ line_unreadcall 是本機 LINE 通知收件匣，依使用者的規則以 Linpho
 - Windows 在專案根目錄執行 `.\一鍵啟動_for_WINDOWS.cmd --check`。PowerShell 設定 `$env:PYTHONPATH = "程式"` 後執行 `python -X utf8 -B -m unittest discover -s 測試`。
 - Mac 從專案根目錄執行 `./工具/執行測試.command`。測試以暫存資料庫、合成通知與模擬的 Linphone 呼叫執行。
 - `python3 -B 程式/啟動.py --help` 可檢查啟動參數。Mac 上可從已授權的終端機執行 `./一鍵啟動_for_MAC.command --check`，檢查來源連線。
-- 啟動時的 Linphone 檢查和管理頁的「撥號診斷」共用 `alerts/linphone_diagnostics.py`。診斷可顯示桌面手動撥號的設定，也會顯示 Mac 的自動撥號方式。診斷本身不觸發撥號。
+- 啟動時的 Linphone 檢查和管理頁的「撥號診斷」共用 `alerts/linphone_diagnostics.py`。診斷可顯示桌面手動撥號的設定，也會顯示 Windows 和 Mac 的自動撥號方式。診斷本身不觸發撥號。
 - `paths.py` 的專案路徑都相對於專案根目錄，執行時由程式位置定位。自訂來源相對於 `machine.local.json` 所在資料夾。修改時保留 `--db`、`--output`、`--settings`、`--mirror-dir`、`--notification-feed` 與 `--linphone-db`。
 - 實機檢查時區分「擷取來源可讀」、「Linphone 接到撥號要求」與「手機響鈴」。通知一經偵測，依生效規則的 `call_mode` 選擇直接撥號、AI 審核或不撥打。
 
@@ -37,11 +37,11 @@ line_unreadcall 是本機 LINE 通知收件匣，依使用者的規則以 Linpho
 
 ## 通知、設定與憑證
 
-- Windows 11 26H2（26300.10251）使用 `notifications/windows_notifications.py` 讀取通知中心的 LINE 預覽。Windows 撥號連結交給 Program Files 的桌面程式，勿將原生 DLL 或桌面帳號資料打包。Windows 金鑰由目前使用者的 DPAPI 保護，僅以暫存檔及合成值測試。
+- Windows 11 26H2（26300.10251）使用 `notifications/windows_notifications.py` 讀取通知中心的 LINE 預覽。Windows 從系統指定的 Program Files 載入 Linphone SDK，無法強制加密時停止，不可回退到撥號連結，勿將原生 DLL 或桌面帳號資料打包。Windows 金鑰由目前使用者的 DPAPI 保護，僅以暫存檔及合成值測試。
 - Windows 和 Mac 通知中心、iPhone 通知轉送及 Linphone 訊息庫屬於原始來源，以唯讀取得。SQLite 解析在私有暫存快照執行。擷取程式把副本寫入 `資料/收件匣/`。
 - Mac 通知解析以 macOS 26.5.2（25F84）為準。Mac 版 LINE 的「傳訊者 [群組名稱]」與 iPhone 轉送的標題、副標題分別解析。保留原始標題，明確欄位優先，勿讓兩種來源互套規則。
 - Linphone 指令回覆由 `alerts/linphone_reply.py` 使用桌面帳號和隔離的加密裝置資料傳送。SDK 裝置資料在 `資料/憑證/linphone-reply/`。驗證回覆時使用模擬傳送或離線 SDK 測試。
-- Mac 自動撥號由 `alerts/linphone_call.py` 使用預設桌面帳號與強制 SRTP。SDK 共用載入與唯讀帳號選取在 `alerts/linphone_sdk.py`。撥號裝置資料在 `資料/憑證/linphone-call/`，撥號程序跟隨本機收件匣關閉。
+- Windows 與 Mac 自動撥號由 `alerts/linphone_call.py` 使用預設桌面帳號與強制 SRTP。SDK 共用載入與唯讀帳號選取在 `alerts/linphone_sdk.py`。撥號裝置資料在 `資料/憑證/linphone-call/`，撥號程序跟隨本機收件匣關閉。
 - 協作憑證僅用於本機 `GET /api/v1/status` 和 `GET /api/v1/notifications`。管理者從啟動檔開啟控制頁後才可修改提醒規則或管理 OpenAI 金鑰。
 - Mac 的 OpenAI 金鑰由使用者透過本機控制頁存入 macOS 鑰匙圈，並親自允許解鎖。協作工作一律使用測試替身和合成值驗證金鑰行為，避免把本機憑證、通知明細和真實聯絡人寫進日誌、測試或移機包。
 - 使用者運行中的設定可在「電話提醒」儲存、一鍵清空，或另存／切換多組設定方案（`設定/設定檔/*.json`，以 `format_version: 2` 檢查相容性；舊版或不相容設定於啟動時會安全暫停提醒並提示）。手動修改設定檔時先停止程式。搬動專案收件匣前先停止所有存取它的程式，保留 SQLite 本體和仍存在的 WAL、SHM。

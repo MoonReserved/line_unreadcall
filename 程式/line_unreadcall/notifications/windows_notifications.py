@@ -117,10 +117,10 @@ def read_previews(db, now):
                 expiry = min(expiry or expires, expires)
     detail = ''
     if not registered:
-        detail = '尚未偵測到 LINE。請安裝或登入 Windows 版 LINE，開啟系統通知並接收一則新訊息。'
+        detail = 'Windows 通知中心尚未偵測到 LINE。請登入電腦版 LINE，將「提醒樣式」設為「Windows」。'
     elif not active:
         detail = ('LINE 通知沒有可解析的文字，請開啟訊息預覽。' if found else
-                  '目前沒有 LINE 通知。請確認 LINE 已登入並允許 Windows 通知，等候新訊息。')
+                  'Windows 通知中心目前沒有 LINE 通知。請確認 LINE 的「提醒樣式」已選擇「Windows」。')
     return active, expiry, detail, bool(registered)
 
 

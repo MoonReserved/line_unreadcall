@@ -1,6 +1,6 @@
 # Copyright (C) 2026 黃郁翔
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
-"""Send a reply on the Mac's Linphone account using an isolated SDK device."""
+"""Send an encrypted reply on the receiving desktop account from an isolated device."""
 import configparser
 import json
 import sys
@@ -9,7 +9,7 @@ from ctypes import CDLL, c_char_p, c_int, c_ubyte, c_uint, c_void_p
 from pathlib import Path
 
 from .linphone_adapter import ONE_TO_ONE, REPLY_PREFIX, canonical_sender
-from .linphone_install import MAC_CONFIG
+from .linphone_install import desktop_config
 from .linphone_sdk import MAC_FRAMEWORKS, SDK, desktop_profile, registered_core, wait_for
 
 CONFERENCE_BACKEND = 2
@@ -24,6 +24,9 @@ class ReplySDK(SDK):
     def __init__(self):
         pointer, integer, text, flag = c_void_p, c_int, c_char_p, c_ubyte
         super().__init__({
+            'core_lime_x3dh_available': (flag, (pointer,)),
+            'core_lime_x3dh_enabled': (flag, (pointer,)),
+            'account_params_get_instant_messaging_encryption_mandatory': (flag, (pointer,)),
             'core_find_one_to_one_chat_room_2': (pointer, (pointer, pointer, pointer, flag)),
             'core_create_conference_params_2': (pointer, (pointer, pointer)),
             'conference_params_unref': (None, (pointer,)),
@@ -45,7 +48,10 @@ class ReplySDK(SDK):
             'chat_message_is_secured': (flag, (pointer,)),
             'chat_message_unref': (None, (pointer,)),
         })
-        toolbox = CDLL(str(MAC_FRAMEWORKS / 'bctoolbox.framework/Versions/A/bctoolbox'))
+        if self.windows_root:
+            toolbox = CDLL(str(self.windows_root / 'bin/bctoolbox.dll'), winmode=0x900)
+        else:
+            toolbox = CDLL(str(MAC_FRAMEWORKS / 'bctoolbox.framework/Versions/A/bctoolbox'))
         self.bind(toolbox, 'list_append', 'bctbx_list_append', pointer, (pointer, pointer))
         self.bind(toolbox, 'list_free', 'bctbx_list_free', None, (pointer,))
 
@@ -90,9 +96,12 @@ def send(peer, local, text, state):
     if (not peer or not local or canonical_sender(peer) != peer or canonical_sender(local) != local
             or peer == local or not text.startswith(REPLY_PREFIX)):
         raise ValueError('Linphone 回覆來源或對象不符')
-    profile = desktop_profile(MAC_CONFIG, local)
+    profile = desktop_profile(desktop_config(), local)
     sdk = ReplySDK()
     with registered_core(sdk, profile, peer, state) as (core, account, local_address, peer_address), ExitStack() as cleanup:
+        if (not sdk.core_lime_x3dh_available(core) or not sdk.core_lime_x3dh_enabled(core)
+                or not sdk.account_params_get_instant_messaging_encryption_mandatory(sdk.account_get_params(account))):
+            raise RuntimeError('Linphone 無法強制加密私訊')
         room = encrypted_room(sdk, core, account, local_address, peer_address, cleanup)
         message = sdk.chat_room_create_message_from_utf8(room, text.encode())
         if not message:
@@ -109,7 +118,7 @@ if __name__ == '__main__':
     try:
         data = json.load(sys.stdin)
         send(data['peer'], data['local'], data['text'], Path(data['state']))
-    except (OSError, ValueError, RuntimeError, configparser.Error) as error:
+    except (OSError, AttributeError, KeyError, ValueError, RuntimeError, configparser.Error) as error:
         # Keep account, protocol, and credential details out of the dashboard.
         print(type(error).__name__, file=sys.stderr)
         raise SystemExit(1) from None

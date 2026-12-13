@@ -99,11 +99,15 @@ async function refresh() {
       missing:'這台 Mac 尚未找到 iPhone 轉送索引。',line_unregistered:'iPhone 轉送索引裡尚未找到 LINE。',
       no_deliveries:'iPhone 已登記 LINE，目前沒有已送達通知檔。',no_previews:'iPhone LINE 檔中目前沒有可辨識的文字預覽。'};
     const windows = s.capture.source==='windows_notification_center';
-    if (windows && cap==='active') $('captureText').textContent=s.capture.detail ? '等待 LINE 通知' : '正在擷取 Windows 通知';
-    $('captureHint').hidden=!(windows && cap==='active' && s.capture.detail);
-    $('captureHint').textContent=$('captureHint').hidden ? '' : s.capture.detail;
-    const unavailable=windows ? s.capture.detail : '通知來源暫時無法讀取。已儲存的通知仍可查閱。';
-    alertUser(cap==='unavailable' ? unavailable : (mirrorHint[s.capture.mirror] || ''));
+    const waiting = windows && cap==='active' && (s.capture.detail || s.line===0);
+    if (windows && cap==='active') $('captureText').textContent=waiting ? '等待 LINE 通知' : '正在擷取 Windows 通知';
+    const hint = $('captureHint');
+    hint.hidden = !(waiting || (windows && cap==='unavailable'));
+    if (!hint.hidden) {
+      const text = s.capture.detail || (waiting ? '尚未擷取到 LINE 通知。' : '無法讀取 Windows 通知中心。');
+      if ($('captureHintText').textContent !== text) $('captureHintText').textContent = text;
+    }
+    alertUser(!windows && cap==='unavailable' ? '通知來源暫時無法讀取。已儲存的通知仍可查閱。' : (mirrorHint[s.capture.mirror] || ''));
     $('reminderTab').hidden=!s.owner;
     $('diagnosticsTab').hidden=!s.owner;
     showCompatBanner(s.reminders);
@@ -113,7 +117,7 @@ async function refresh() {
     $('pages').hidden=offset===0&&!items.has_more;
     $('prev').disabled=offset===0;$('next').disabled=!items.has_more;
     $('page').textContent='第 '+(offset/size+1)+' 頁';
-  } catch(err) {if(seq===requestNumber){showCompatBanner();showKeyBanner();alertUser(err.message);$('captureText').textContent='尚未連線';$('capture').className='';}}
+  } catch(err) {if(seq===requestNumber){showCompatBanner();showKeyBanner();alertUser(err.message);$('captureHint').hidden=true;$('captureText').textContent='尚未連線';$('capture').className='';}}
 }
 const tabs = ['inbox', 'reminder', 'diagnostics', 'api', 'about'];
 let enabledEdited = false;
@@ -145,7 +149,14 @@ async function navigate(page, target) {
     $(page+'Tab').setAttribute('aria-current','page');
     if (page === 'diagnostics') refreshDiagnostics();
     if (target === 'phoneSip') $('phoneSip').focus();
-    else if (target) $(target).scrollIntoView({block:'start'});
+    else if (target) {
+      const section = $(target);
+      if (section.tagName === 'DETAILS') {
+        section.open = true;
+        section.querySelector('summary').focus({preventScroll:true});
+      } else if (section.tagName === 'BUTTON') section.focus({preventScroll:true});
+      section.scrollIntoView({block:'start'});
+    }
   } catch (error) {
     alertUser(error.message);
   } finally {
@@ -153,6 +164,11 @@ async function navigate(page, target) {
   }
 }
 for (const page of tabs) $(page+'Tab').onclick = () => navigate(page);
+$('jumpToWindowsHelp').onclick = event => {
+  event.preventDefault();
+  navigate('about', 'windowsLineHelp');
+};
+$('backToInbox').onclick = () => navigate('inbox', 'inboxTab');
 $('dialHelp').onclick = () => navigate('diagnostics');
 $('dialSettings').onclick = () => navigate('reminder', 'phoneSip');
 $('jumpToKey').onclick = () => navigate('reminder', 'keyPanel');
@@ -176,15 +192,23 @@ async function refreshDiagnostics() {
     }[result.media.encryption];
     const mandatory = result.media.mandatory === null ? '讀不到已儲存的設定'
       : result.media.mandatory ? '已開啟' : '未開啟';
+    const sdkIssue = {
+      missing:'缺少 SDK 檔案，請在 Program Files 安裝官方 Linphone',
+      missing_profile:'找不到帳號設定，請先登入桌面版 Linphone',
+    }[result.windows_sdk];
+    const dial = result.app.status === 'missing' ? '無法撥號，收件匣仍可使用'
+      : result.automatic_dial === 'srtp' ? 'Linphone SDK · 強制 SRTP' : 'Linphone 桌面版撥號連結';
     const items = [
       ['目前提醒設定檔', result.incompatible_warning ? '不相容（已暫停提醒）：' + result.incompatible_warning : '格式相容'],
       ['Linphone 桌面版', result.app.version ? application + ' · ' + result.app.version : application],
       ['撥打對象', destination],
       ['通知觸發條件', result.has_rules ? '已指定 LINE 人員或群組' : '尚未指定 LINE 人員或群組'],
       ['Linphone 訊息庫', database],
-      ['自動撥號', result.app.status === 'missing' ? '無法撥號，收件匣仍可使用' : result.automatic_dial === 'srtp' ? 'Linphone SDK · 強制 SRTP' : 'Linphone 桌面版撥號連結'],
-      ['桌面版通話加密', encryption],
-      ['桌面版強制加密', mandatory],
+      ['自動撥號', sdkIssue || dial],
+      ...(result.automatic_dial === 'srtp' ? [['手機指令回覆', sdkIssue || (result.app.status === 'missing'
+        ? '請先安裝 Linphone' : 'Linphone SDK · 一對一 LIME 加密')]] : []),
+      ['桌面版手動通話加密', encryption],
+      ['手動通話強制加密', mandatory],
     ];
     const checks = $('dialChecks');
     checks.replaceChildren(...items.flatMap(([label, value])=>[node('dt', label), node('dd', value)]));
@@ -203,7 +227,7 @@ function showLastDial(attempt) {
   if (attempt) {
     const state = ({
       handed_off:'已交給 Linphone，請在通話紀錄確認結果',
-      dialing:'正在進行 SRTP 通話',
+      dialing:'正在透過 SDK 撥號或通話（強制 SRTP）',
       answered:'已接通 SRTP 通話',
       no_answer:'有響鈴，未接聽',
       rejected:'電話遭拒絕（SIP 488），請確認手機啟用 SRTP',
@@ -218,7 +242,7 @@ $('recheckDial').onclick = refreshDiagnostics;
 const resultNames = {
   off:'提醒已關閉', incompatible_settings:'設定檔不相容，已暫停提醒', waiting:'等待新通知', countdown:'正在收集同一對象或群組的通知',
   batch_expired:'已超過這批通知的送審時間', dialed:'已交給 Linphone 撥號',
-  dialing:'正在進行 SRTP 通話', call_answered:'已接通 SRTP 通話', call_no_answer:'有響鈴，未接聽',
+  dialing:'正在透過 SDK 撥號或通話（強制 SRTP）', call_answered:'已接通 SRTP 通話', call_no_answer:'有響鈴，未接聽',
   call_rejected:'Linphone 拒絕通話（SIP 488）', call_cancelled:'已取消撥號',
   call_error:'Linphone 撥號失敗', call_failed:'Linphone 撥號失敗', cooldown:'冷靜期內已略過提醒',
   remote_on:'手機已開啟提醒', remote_off:'手機已關閉提醒', control_error:'手機指令無法儲存',

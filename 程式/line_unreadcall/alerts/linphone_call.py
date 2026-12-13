@@ -1,17 +1,19 @@
 # Copyright (C) 2026 黃郁翔
 # SPDX-License-Identifier: AGPL-3.0-or-later (see LICENSE in the project root)
-"""Place one SRTP-only reminder call in an isolated Mac Linphone SDK process."""
+"""Place one SRTP-only reminder call in an isolated desktop Linphone SDK process."""
 import configparser
 import json
+import os
 import select
 import sys
+import threading
 import time
 from contextlib import ExitStack
 from ctypes import c_int, c_ubyte, c_void_p
 from pathlib import Path
 
 from .linphone_adapter import CallExit
-from .linphone_install import MAC_CONFIG
+from .linphone_install import desktop_config
 from .linphone_sdk import SDK, desktop_profile, registered_core
 from .reminder_config import sip_address
 
@@ -33,6 +35,8 @@ class CallSDK(SDK):
             'call_params_set_account': (None, (pointer, pointer)),
             'call_params_set_media_encryption': (None, (pointer, integer)),
             'call_params_get_media_encryption': (integer, (pointer,)),
+            'call_params_enable_mandatory_media_encryption': (None, (pointer, flag)),
+            'call_params_mandatory_media_encryption_enabled': (flag, (pointer,)),
             'call_params_enable_video': (None, (pointer, flag)),
             'call_params_unref': (None, (pointer,)),
             'core_invite_address_with_params': (pointer, (pointer, pointer, pointer)),
@@ -57,8 +61,10 @@ def place_call(sdk, core, account, peer, cancelled):
         cleanup.callback(sdk.call_params_unref, params)
         sdk.call_params_set_account(params, account)
         sdk.call_params_set_media_encryption(params, SRTP)
+        sdk.call_params_enable_mandatory_media_encryption(params, True)
         sdk.call_params_enable_video(params, False)
         if (sdk.call_params_get_media_encryption(params) != SRTP
+                or not sdk.call_params_mandatory_media_encryption_enabled(params)
                 or not sdk.core_is_media_encryption_mandatory(core)):
             raise RuntimeError('Linphone SDK 無法強制使用 SRTP')
         if cancelled():
@@ -107,19 +113,37 @@ def track_call(sdk, core, call, cancelled):
 def dial(peer, state, cancelled):
     if sip_address(peer) != peer:
         raise ValueError('Linphone 撥打對象不符')
-    profile = desktop_profile(MAC_CONFIG)
+    profile = desktop_profile(desktop_config())
     sdk = CallSDK()
     with registered_core(sdk, profile, peer, state, voice=True, cancelled=cancelled) as (core, account, _, remote):
         return place_call(sdk, core, account, remote, cancelled)
 
 
-if __name__ == '__main__':
-    def cancelled():
-        readable, _, _ = select.select([sys.stdin], [], [], 0)
-        return bool(readable)
+def parent_disconnected(stream):
+    if sys.platform != 'win32':
+        return lambda: bool(select.select([stream], [], [], 0)[0])
+    # Windows select() only accepts sockets. After the one-line request, the
+    # parent keeps the pipe open until shutdown. EOF also covers a lost parent.
+    closed = threading.Event()
+    fd = stream.fileno()
 
+    def watch():
+        try:
+            os.read(fd, 1)
+        except OSError:
+            pass
+        finally:
+            closed.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    return closed.is_set
+
+
+if __name__ == '__main__':
+    cancelled = lambda: False
     try:
         data = json.loads(sys.stdin.readline())
+        cancelled = parent_disconnected(sys.stdin)
         result = dial(data['peer'], Path(data['state']), cancelled)
     except (OSError, AttributeError, KeyError, ValueError, RuntimeError, configparser.Error):
         result = CallExit.CANCELLED if cancelled() else CallExit.FAILED

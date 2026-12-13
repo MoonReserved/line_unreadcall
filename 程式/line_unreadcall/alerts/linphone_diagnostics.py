@@ -4,8 +4,8 @@
 import os
 import sys
 
-from ..machine import windows_local
-from .linphone_install import MAC_BUNDLE_ID, MAC_CONFIG, MAC_ROOTS, find_bundle, windows_executable
+from .linphone_install import (MAC_BUNDLE_ID, MAC_ROOTS, desktop_config, find_bundle,
+                               windows_executable, windows_sdk_root)
 
 APP_LABELS = {'installed': '已安裝', 'missing': '找不到 Linphone', 'unverified': '請在電腦上確認 Linphone 是否安裝'}
 DESTINATION_LABELS = {'configured': '已設定手機 SIP 位址', 'missing': '尚未設定手機 SIP 位址',
@@ -42,12 +42,19 @@ def desktop_media(path):
 
 
 def inspect(destination, has_rules, db_path, control='starting'):
+    sdk = {}
     if sys.platform == 'darwin':
         app = mac_application(MAC_ROOTS)
-        media = desktop_media(MAC_CONFIG)
+        media = desktop_media(desktop_config())
     elif sys.platform == 'win32':
         app = {'status': 'installed' if windows_executable() else 'missing', 'version': ''}
-        media = desktop_media(windows_local() / 'linphone/linphonerc')
+        config = desktop_config()
+        media = desktop_media(config)
+        try:
+            windows_sdk_root()
+            sdk['windows_sdk'] = 'found' if config.is_file() else 'missing_profile'
+        except (OSError, RuntimeError):
+            sdk['windows_sdk'] = 'missing'
     else:
         app = {'status': 'unverified', 'version': ''}
         media = {'encryption': 'unknown', 'mandatory': None}
@@ -57,8 +64,8 @@ def inspect(destination, has_rules, db_path, control='starting'):
         except OSError:
             control = 'unavailable'
     return {'app': app, 'destination': destination, 'has_rules': has_rules,
-            'automatic_dial': 'srtp' if sys.platform == 'darwin' else 'uri',
-            'database': control, 'media': media}
+            'automatic_dial': 'srtp' if sys.platform in ('darwin', 'win32') else 'uri',
+            'database': control, 'media': media, **sdk}
 
 
 def startup_lines(report):
@@ -70,10 +77,9 @@ def startup_lines(report):
     yield f'撥打對象：{DESTINATION_LABELS[report["destination"]]}'
     yield '通知條件：' + ('已指定 LINE 人員或群組' if report['has_rules'] else '尚未指定 LINE 人員或群組')
     yield f'Linphone 訊息庫：{DATABASE_LABELS[report["database"]]}'
-    if report['automatic_dial'] == 'srtp':
-        yield 'Mac 自動撥號：使用 Linphone SDK，強制 SRTP'
-    elif sys.platform == 'win32':
-        if app['status'] == 'missing':
-            yield '電話提醒無法撥號。請將官方 Linphone 安裝在 Program Files 並登入，收件匣仍可使用。'
-        else:
-            yield 'Windows 撥號：交給桌面 Linphone。請確認已登入，並在桌面版設定通話加密。'
+    if report.get('windows_sdk') == 'missing':
+        yield '找不到完整的 Linphone SDK。請在 Program Files 安裝與 Python 位元相符的官方桌面版。收件匣仍可使用。'
+    elif report.get('windows_sdk') == 'missing_profile':
+        yield '找不到 Linphone 帳號設定，請先登入桌面版才能自動撥號及回覆指令。'
+    elif report['automatic_dial'] == 'srtp':
+        yield '自動撥號使用 Linphone SDK，強制 SRTP。手機遙控僅回覆一對一加密私訊。'

@@ -290,7 +290,7 @@ class TestReminders(unittest.TestCase):
             self.reminders.tick({})
         self.assertTrue(reminder_config.load(self.path)['enabled'])
         self.assertEqual(self.reminders.status, 'control_error')
-        self.phone.reply.assert_called_once_with(message, '未能關閉電話提醒，請在 Mac 的收件匣確認設定。')
+        self.phone.reply.assert_called_once_with(message, '未能關閉電話提醒，請在電腦的收件匣確認設定。')
 
     def test_ai_accepts_mac_notification_without_read_state_and_requires_unlock(self):
         self.reminders.change(self.settings | {'ai_enabled': True})
@@ -1097,7 +1097,8 @@ class TestPlatformAdapter(unittest.TestCase):
         bridge = Linphone(self.path, reply_dir=reply_dir)
         self.addCleanup(bridge.close)
         message = ControlMessage(DESTINATION, DESKTOP, '提醒開啟')
-        with (patch('line_unreadcall.alerts.linphone_adapter.verified_frameworks', return_value=self.root / 'Frameworks'),
+        with (patch('line_unreadcall.alerts.linphone_adapter.sys.platform', 'darwin'),
+              patch('line_unreadcall.alerts.linphone_adapter.verified_frameworks', return_value=self.root / 'Frameworks'),
               patch('line_unreadcall.alerts.linphone_adapter.subprocess.run') as run):
             bridge._send_reply(message, '【LINE 提醒】電話提醒已開啟。')
             kwargs = run.call_args.kwargs

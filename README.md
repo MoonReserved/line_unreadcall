@@ -2,14 +2,14 @@
 
 > **非官方聲明**：本專案為獨立開發的非官方開源工具，與 LINE 或 LY Corporation 無任何隸屬、合作、授權或背書關係。本程式讀取目前使用者的 Windows 或 macOS 通知預覽，不直接存取 LINE 聊天資料庫、伺服器或私有 API。
 
-**v2.2.2** 修正 Windows 版 LINE 社群名稱含方括號時，收件匣把整個標題當成來訊者的問題。新通知和既有紀錄都能分開顯示來訊者與社群。[Windows 一鍵啟動](一鍵啟動_for_WINDOWS.cmd) 與 [Mac 一鍵啟動](一鍵啟動_for_MAC.command) 沿用 `format_version: 2`，現有設定與方案可直接使用。
+**v2.3.1** Windows 收不到 LINE 通知時，點收件匣警語旁的「解決方式」，即可在「說明與授權」自動展開[提醒樣式設定圖](程式/line_unreadcall/web/line-windows-notifications.png)。也可以在說明頁手動展開。Windows 和 Mac 的自動撥號都透過本機 Linphone SDK 強制使用 SRTP，並支援手機指令的加密回覆。[Windows 一鍵啟動](一鍵啟動_for_WINDOWS.cmd) 與 [Mac 一鍵啟動](一鍵啟動_for_MAC.command) 沿用 `format_version: 2`，現有設定與方案可直接使用。
 
 ## 在 Windows 啟動
 
 1. 安裝 [Python 3.9 以上完整版本](https://www.python.org/downloads/windows/)，啟用 `py` 或將 Python 加入 PATH。登入電腦版 LINE，在[設定 → 提醒 → 提醒樣式](https://help.line.me/line/desktop/pc?contentId=20011380&lang=zh-Hant)選擇 **Windows** 並開啟訊息預覽。在 Windows「設定 → 系統 → 通知 → LINE」開啟「在通知中心顯示通知」。請使用自己的 Windows 帳號及私人資料夾。
 2. 雙擊根目錄的 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)。程式先測試 `py -3`，無法使用時改試 `python`，確認版本及所需標準函式庫後開啟本機網頁。舊的 [Windows啟動.cmd](工具/Windows啟動.cmd) 也能使用。結束時在終端機按 **Ctrl+C**。
 3. 先保持電話提醒關閉。收到新訊息後按 **Win+N**，確認通知中心還有 LINE 文字預覽，再到收件匣核對來源「Windows 通知中心」、標題和來訊者。只有 LINE 自己的浮動視窗、靜音、預覽隱藏、已清除或兩次掃描之間消失的通知，都可能讀不到。
-4. 要撥號才需要 [Linphone 桌面版](https://www.linphone.org/)。請安裝到預設的 `Program Files\Linphone\bin\linphone.exe`，登入並確認兩端媒體加密設定。到「電話提醒」填入手機 SIP、設定規則並儲存。未安裝時，收件匣仍可使用。程式不會自動下載或安裝任何軟體。
+4. 如需撥號或遙控，請安裝與 Python 位元數相同的[官方 Linphone 桌面版](https://www.linphone.org/)，使用預設的 `Program Files\Linphone\bin\linphone.exe`。登入使用 TLS 的桌面帳號，手機請使用另一個 SIP 帳號，將媒體加密設為 SRTP。到「電話提醒」填入手機 SIP、設定規則並儲存。未安裝時，收件匣仍可使用。程式不會自動下載或安裝任何軟體。
 
 ### Windows 實測範圍
 
@@ -17,7 +17,7 @@
 | --- | --- |
 | 作業系統 | **Windows 11 家用版 26H2，OS 組建 26300.10251，64 位元**，Python 3.11.9。已啟動本機 HTTP 服務並測試收件匣與 API。 |
 | LINE 26.4.2.3957 | 提醒樣式改為 Windows 後，從通知中心和收件匣的唯讀快照核對了一般群組及社群通知。社群名稱含方括號時，能分開辨認來訊者和完整社群名稱。兩種識別碼並存的情境使用合成通知測試。 |
-| Linphone 6.2.5 | 桌面訊息庫可讀。Liblinphone 5.5.42 在隔離的離線測試中可綁定介面並解析合成設定。原有 SDK 工作程序依賴 macOS 框架及簽章，Windows 未直接沿用。本次僅模擬撥號，未驗證手機響鈴。 |
+| Linphone 6.2.5 | 桌面訊息庫可讀。以合成帳號離線啟動 Liblinphone 5.5.42，確認中文資料夾、音訊裝置、TLS 憑證驗證、強制 SRTP 和 LIME 加密設定。實際 SIP 註冊、手機響鈴及回覆送達尚未驗證。 |
 | OpenAI 金鑰 | 已用合成值測試 Windows DPAPI 加解密及刪除，未呼叫付費 API。 |
 
 Windows 以唯讀方式複製 `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db` 和存在的 WAL／journal 到暫存目錄。整份快照可能含其他應用程式的通知，解析後移除暫存副本。程式只查詢以下兩個完整識別碼的 toast，比對時忽略大小寫，收件匣及 API 的 `app_id` 保留 Windows 登錄的原始值。
@@ -29,7 +29,9 @@ Windows 以唯讀方式複製 `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wp
 
 Windows 版 LINE 的 `傳訊者 [群組名稱]` 只會去掉群組名稱最外層的一對方括號。例如 `小明 [[北區]讀書會]` 的來訊者是 `小明`，群組是 `[北區]讀書會`。設定社群提醒時，請照收件匣的「對話或群組」填入完整名稱，指定成員時填入「來訊者」。若括號不成對，程式會保留完整標題，不推測群組。
 
-Windows 會直接將 [`sip-linphone:` 撥號連結](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/URI%20Handlers%20%28Desktop%20only%29/) 當成參數交給安裝目錄中的 Linphone。程式不載入該版本未簽章的 SDK DLL，也不透過其他預設通訊軟體撥號。加密方式由桌面版決定，請在 Linphone 檢查接通狀態。遙控可讀取符合條件的加密私訊，Windows 尚未提供自動回覆。
+Windows 會從系統指定的 Program Files 內載入已安裝的 [Liblinphone SDK](https://www.linphone.org/en/liblinphone-voip-sdk/)，並限制原生相依檔搜尋位置。本機版本的 SDK DLL 未簽章，路徑檢查無法證明發行者身分，請從官方管道安裝並保護安裝目錄。移機包不含 DLL。
+
+「接到就打」、關鍵字和 AI 核准的通話共用同一個 SDK 撥號流程。程式會要求 SRTP，通話建立後也會檢查協商結果。無法強制加密或缺少 SDK 時會停止，不會改用桌面版撥號連結。手動撥號的加密設定維持不變。請在「撥號診斷」查看結果。要使用[手機遙控](#手機遙控)，請保持桌面版登入並執行。
 
 ### 只檢查環境
 
@@ -41,7 +43,7 @@ Windows 會直接將 [`sip-linphone:` 撥號連結](https://wiki.linphone.org/xw
 
 - `status: active` 表示來源可讀。`line_previews: 0` 表示此刻沒有解析到預覽，請檢查通知中心與 LINE 預覽設定。
 - `native: line_unregistered` 表示找不到相符的 LINE 登錄。若為 `unavailable`，請確認登入帳號、資料庫路徑或改用 JSON。
-- 結束碼 0 表示來源、Linphone 訊息庫、桌面版、手機 SIP 與提醒條件通過檢查。即使收件匣可用，缺少其中一項也會回傳 1。這項檢查不驗證 SIP 是否註冊或手機是否響鈴。
+- 結束碼 0 表示來源、Linphone 訊息庫、桌面版、手機 SIP 與提醒條件通過檢查。Windows 還會檢查 SDK 和帳號設定檔是否存在，`windows_sdk` 會顯示 `found`、`missing` 或 `missing_profile`。缺少其中一項會回傳 1，收件匣仍可使用。檢查時不會載入 DLL、註冊 SIP、撥號或傳訊。
 
 ## Mac 出門前檢查清單
 
@@ -75,9 +77,9 @@ Windows 會直接將 [`sip-linphone:` 撥號連結](https://wiki.linphone.org/xw
    - **輸出路徑防護**：啟動前透過 `protect_inputs` 比對真實路徑與檔案 `st_dev`／`st_ino`，禁止輸出檔或設定檔指向上游通知目錄、Linphone 目錄或符號連結（Symlink）。
 
 4. **對外網路連線範圍、抗提示詞注入與 Linphone 憑證邊界**
-   - **預設零外連**：未勾選啟用 OpenAI 審核時，本機收件匣與提醒規則完全不發送任何外部 HTTP 連線。
+   - **連線時機**　通知入庫在本機完成。啟用電話提醒或手機遙控時，SDK 會依操作連線至 SIP 及加密私訊服務。未啟用 OpenAI 審核時不會把通知送到 OpenAI。
    - **OpenAI 傳輸最小化與防重導向**：僅在啟用 AI 審核、已解鎖金鑰且命中指定 LINE 人員／群組規則時，將該批通知之必要欄位（時間、來訊者、標題、群組、內文上限 2000 字）以 HTTPS 直連固定官方端點 `https://api.openai.com/v1/responses`（`程式/line_unreadcall/alerts/ai_review.py`）。請求固定設定 `'store': False`（要求供應商不留存審核資料），並強制停用系統代理（`ProxyHandler({})`）與禁止 HTTP 重新導向（`NoRedirect`），防止 Bearer 金鑰或通知內容遭導向第三方。預設系統提示詞要求模型將通知文字視為不可信資料。嚴格 JSON Schema 和 Python 檢查只接受 `{"call":true}` 或 `{"call":false}`。
-   - **Linphone 憑證用途與強制加密**：Mac 自動撥號與遙控回覆由隔離子行程唯讀讀取 `~/Library/Preferences/linphone/linphonerc` 內對應桌面 SIP 帳號的認證欄位，僅於記憶體組態 SDK 以連線至使用者既有 SIP 伺服器（不寫入專案目錄、不顯示於網頁、亦不傳送至 OpenAI）。連線強制要求 SIP TLS 註冊、語音強制 **SRTP** 媒體加密（無法強制 SRTP 即中止撥號）、手機遙控強制一對一 **LIME 端對端加密**且僅接受設定中之單一手機 SIP 位址（`程式/line_unreadcall/alerts/linphone_sdk.py`、`linphone_call.py`、`linphone_reply.py`）。
+   - **Linphone 憑證用途與強制加密**　自動撥號與遙控回覆各用獨立程序，以唯讀方式從 Windows 的 `%LOCALAPPDATA%\linphone\linphonerc` 或 Mac 的 `~/Library/Preferences/linphone/linphonerc` 取得對應桌面 SIP 帳號的認證欄位，僅於記憶體組態 SDK 以連線至使用者既有 SIP 伺服器（不寫入專案目錄、不顯示於網頁、亦不傳送至 OpenAI）。連線強制要求 SIP TLS 註冊、語音強制 **SRTP** 媒體加密（無法強制 SRTP 即中止撥號）、手機遙控強制一對一 **LIME 端對端加密**且僅接受設定中之單一手機 SIP 位址（`程式/line_unreadcall/alerts/linphone_sdk.py`、`linphone_call.py`、`linphone_reply.py`）。
 
 5. **本機管理伺服器、檔案權限與部署建議**
    - **僅綁定本機迴路**：HTTP 伺服器僅監聽 `127.0.0.1`（預設埠 `8765`），強制驗證 `Host`（限 `127.0.0.1`／`localhost`）與 `Origin` 標頭以阻擋外部連線、DNS Rebinding 與跨站請求偽造（CSRF），並附帶嚴格 `Content-Security-Policy` 與 `Cache-Control: no-store`（`程式/line_unreadcall/dashboard.py`）。
@@ -108,9 +110,9 @@ Windows 請雙擊 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)�
 
 電話提醒預設關閉，新增規則的撥號方式預設為「不撥打」。這台 Mac 已儲存的指定人員、手機名稱、SIP 位址及時間設定位於 `設定/reminder_settings.json`。首次啟用、切換規則或重新啟動後，只處理新通知。
 
-**自動撥號**由獨立程序透過官方 Linphone 隨附的 SDK 執行。只要 Mac 上保留有效的預設帳號與認證資料，SDK 就能自行註冊並撥號，無須讓 Linphone 視窗停在前景。若同時使用[手機遙控](#手機遙控)，請保持桌面版 Linphone 執行並登入。
+**自動撥號**由獨立程序透過官方 Linphone 隨附的 SDK 執行。只要電腦保留有效的預設帳號與認證資料，SDK 就能自行註冊並撥號，無須讓 Linphone 視窗停在前景。若同時使用[手機遙控](#手機遙控)，請保持桌面版 Linphone 執行並登入。
 
-自動通話強制使用 SRTP，請在手機 Linphone 的媒體加密設定選擇 SRTP。從送出邀請起最多等待 40 秒接聽。可從手機掛斷，也可停止收件匣程式來結束通話。Mac 的自動撥號結果顯示在收件匣的「撥號診斷」。
+自動通話強制使用 SRTP，請在手機 Linphone 的媒體加密設定選擇 SRTP。從送出邀請起最多等待 40 秒接聽。可從手機掛斷，也可停止收件匣程式來結束通話。Windows 和 Mac 的自動撥號結果顯示在收件匣的「撥號診斷」。
 
 ### 撥號診斷
 
@@ -118,13 +120,13 @@ Windows 請雙擊 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)�
 
 在網頁的 **撥號診斷** 確認 Linphone 已安裝、手機 SIP 位址已儲存、LINE 條件已設定。若缺少撥打對象，點 **設定撥打對象** 填入手機帳號。手機帳號是否上線和加密方式可在手機確認。
 
-1. 在 Mac 的 Linphone 手動撥打同一組手機 SIP 位址。讓手機 Linphone 保持在前景，確認兩端帳號已註冊。
-2. 若手動也撥不通，到兩端 Linphone 的設定查看 **媒體加密（Media encryption）**。Mac 選未加密而手機要求加密時，可能無法通話。先看手機使用哪種方式，再把 Mac 設成雙方支援的同一種加密，例如 SRTP、ZRTP 或 DTLS-SRTP。通話加密與私訊加密分別設定。
-3. 若手動撥通，回到網頁測試通知觸發。Mac 的「最近一次自動撥號」可查看是否接通、響鈴未接或撥號失敗。若出現撥號失敗，請檢查官方 Linphone 的安裝與預設桌面帳號。Windows 和 Linux 透過撥號連結啟動通話，可在桌面 Linphone 查看通話結果。
+1. 在電腦版 Linphone 手動撥打同一組手機 SIP 位址。讓手機 Linphone 保持在前景，確認兩端帳號已註冊。
+2. 若手動也撥不通，到兩端 Linphone 的設定查看 **媒體加密（Media encryption）**。電腦選未加密而手機要求加密時，可能無法通話。先看手機使用哪種方式，再把電腦設成雙方支援的同一種加密，例如 SRTP、ZRTP 或 DTLS-SRTP。通話加密與私訊加密分別設定。
+3. 若手動撥通，回到網頁測試通知觸發。Windows 和 Mac 的「最近一次自動撥號」可查看是否接通、響鈴未接或撥號失敗。若出現撥號失敗，請檢查官方 Linphone 的安裝與預設桌面帳號。Linux 透過撥號連結啟動通話，可在桌面 Linphone 查看通話結果。
 
 ### 手機遙控
 
-**Mac 版 Linphone 必須保持登入並持續執行，放在背景即可。** 提醒程式會讀取電腦版 Linphone 收到的新私訊。若已登出或結束 App，手機送出的指令可能無法即時生效。
+**Windows 或 Mac 版 Linphone 必須保持登入並持續執行，放在背景即可。** 提醒程式會讀取電腦版 Linphone 收到的新私訊。若已登出或結束 App，手機送出的指令可能無法即時生效。
 
 用設定裡的手機 SIP 帳號，在 **Linphone 的一對一加密對話** 傳送以下任一行給電腦。遠端關閉會取消待處理的 AI 批次，也會保留到下次啟動。
 
@@ -134,7 +136,7 @@ Windows 請雙擊 [一鍵啟動_for_WINDOWS.cmd](一鍵啟動_for_WINDOWS.cmd)�
 | `提醒關閉` | 關閉電話提醒並回覆「電話提醒已關閉。」 |
 | 其他文字 | 回覆兩個可用指令和目前的開關狀態 |
 
-只處理設定中手機 SIP 帳號傳來的新加密私訊。訊息回覆以「【LINE 提醒】」開頭。macOS 的回覆端使用 Linphone 隨附的 SDK，以接收帳號的另一個本機裝置身分傳送加密私訊。Linphone 可能顯示新裝置。回覆端的裝置資料存放於 `資料/憑證/linphone-reply/`。回覆前會檢查 Mac 官方 Linphone 的程式簽章，支援安裝在系統或使用者的 Applications 資料夾。若伺服器未確認回覆，可從「手機遙控」區塊查看狀態。手機仍可透過原有指令控制開關。
+只處理設定中手機 SIP 帳號傳來的新加密私訊。訊息回覆以「【LINE 提醒】」開頭。Windows 和 macOS 的回覆端使用 Linphone 隨附的 SDK，以接收帳號的另一個本機裝置身分傳送加密私訊。Linphone 可能顯示新裝置。回覆端的裝置資料存放於 `資料/憑證/linphone-reply/`。撥號端另用 `資料/憑證/linphone-call/`。兩個目錄均應保密，請勿上傳或搬移。Mac 會在載入 SDK 前驗證官方 Linphone 的簽章。若無法建立符合條件的加密私訊，程式會停止回覆，不改傳明文。若伺服器未確認回覆，可從「手機遙控」區塊查看狀態。手機仍可透過原有指令控制開關。
 
 ### LINE 通知來源
 
@@ -203,7 +205,7 @@ Mac 通知中心和 iPhone 轉送來源提供通知預覽。啟用「接到就�
 
 同一輪到期的規則共用一次通知來源讀取。間隔設為 3600 秒時，該規則的例行掃描每小時一次。AI 期滿補掃不會改變例行掃描時間。群組和成員的間隔不同時，群組關鍵字在兩者的掃描時點都可觸發。若通知在兩次掃描之間出現又消失，就可能漏掉提醒。
 
-「撥號冷靜期」預設 120 秒，可填 5 至 3600 秒，所有對象共用。一次掃描內符合撥號條件的通知合併為一通。冷靜期從嘗試撥號起算，Mac 上也會等上一通自動電話結束。**冷靜期內收到的通知只存入收件匣，不撥號、不送審，命中關鍵字也一樣。** 以通知到達時間判斷，冷靜期結束後才掃到也不補撥。
+「撥號冷靜期」預設 120 秒，可填 5 至 3600 秒，所有對象共用。一次掃描內符合撥號條件的通知合併為一通。冷靜期從嘗試撥號起算，Windows 和 Mac 也會等上一通自動電話結束。**冷靜期內收到的通知只存入收件匣，不撥號、不送審，命中關鍵字也一樣。** 以通知到達時間判斷，冷靜期結束後才掃到也不補撥。
 
 「Token 用量與每月預算」會帶入 GPT‑6 Luna 的標準文字單價，每百萬 tokens 輸入 US$0.10、輸出 US$0.50。月預算預設為 0，仍會記錄用量與估算費用。每批依當時的單價記帳，快取輸入按填入的輸入價估算。變更模型時請一併核對單價。實際費用以 [OpenAI 官方價格公告](https://developers.openai.com/api/docs/pricing) 為準。
 
@@ -260,7 +262,8 @@ python -X utf8 -B -m unittest discover -s 測試
 - [執行測試.command](工具/執行測試.command) 使用暫存通知、Linphone 訊息庫與模擬撥號。
 - [檢查通知筆數.command](工具/診斷/檢查通知筆數.command) 只取通知筆數，結果另存到 `資料/診斷/`。
 - [純文字擷取.command](工具/診斷/純文字擷取.command) 可在終端機顯示和擷取通知。加 `--once` 做單次掃描。
-- [Linphone 撥號 URI](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/URI%20Handlers%20%28Desktop%20only%29/)
+- [Liblinphone SDK 與授權](https://www.linphone.org/en/liblinphone-voip-sdk/)
+- [Linux 使用的 Linphone 撥號 URI](https://wiki.linphone.org/xwiki/wiki/public/view/Linphone/URI%20Handlers%20%28Desktop%20only%29/)
 - [Liblinphone 加密私訊介面](https://download.linphone.org/releases/docs/liblinphone/latest/c/group__group__chatroom.html)
 - [Apple iPhone 通知轉送說明](https://support.apple.com/zh-tw/120684)
 - [Linphone 官方常見問題（電腦版通知與手機推播）](https://www.linphone.org/en/faq/)

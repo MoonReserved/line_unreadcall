@@ -130,6 +130,18 @@ class TestReview(unittest.TestCase):
         self.assertIn('v' + __version__, html)
         self.assertIn('macOS 26.5.2（25F84）', html)
 
+    def test_windows_notification_help_uses_a_collapsed_local_guide(self):
+        html = self.request('/')[1].decode()
+        self.assertIn('href="#windowsLineHelp">解決方式</a>', html)
+        self.assertIn('<details id="windowsLineHelp">', html)
+        guide = html.split('<details id="windowsLineHelp">', 1)[1].split('</details>', 1)[0]
+        self.assertIn('設定 → 提醒 → 提醒樣式', guide)
+        self.assertIn('Win + N', guide)
+        self.assertIn('src="line-windows-notifications.png"', guide)
+        status, image = self.request('/line-windows-notifications.png', token='')
+        self.assertEqual(status, 200)
+        self.assertTrue(image.startswith(b'\x89PNG\r\n\x1a\n'))
+
     def test_status_shows_key_state_only_to_owner(self):
         phone = SimpleNamespace(status='ready', reply_status='waiting', close=lambda: None)
         vault = SimpleNamespace(available=True, has_key=lambda: True, read=lambda: 'synthetic-key')

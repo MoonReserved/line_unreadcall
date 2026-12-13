@@ -312,7 +312,7 @@ class Reminders:
             self.change(self.settings | {'enabled': enabled})
         except (OSError, ValueError):
             self.status = 'control_error'
-            self.phone.reply(message, f'未能{state}電話提醒，請在 Mac 的收件匣確認設定。')
+            self.phone.reply(message, f'未能{state}電話提醒，請在電腦的收件匣確認設定。')
         else:
             self.status = 'remote_on' if enabled else 'remote_off'
             self.phone.reply(message, f'電話提醒已{state}。')
