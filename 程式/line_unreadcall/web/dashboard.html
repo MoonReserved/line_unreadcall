@@ -88,8 +88,13 @@
   <p id="cooldownHelp">預設 120 秒（2 分鐘），所有對象共用，從嘗試撥號起算。<strong>冷靜期內收到的訊息只存入收件匣，不撥號、不送 AI 審核，命中關鍵字也一樣。</strong>依通知時間判斷，稍後掃到也不補撥。同時符合條件只撥一通。</p>
   <label for="callDelay">AI 收集秒數（共用預設）</label><input id="callDelay" type="number" min="5" max="300" aria-describedby="delayHelp" required>
   <p id="delayHelp">只有啟用 AI 且選擇「AI 審核判斷撥打」的規則會收集訊息。從首次掃到需審核的訊息開始計時，時間到再補掃一次，整批送審。</p>
-  <label for="pollSeconds">每幾秒檢查一次新通知（共用預設，1–3600 秒）</label><input id="pollSeconds" type="number" min="1" max="3600" step="1" value="5" aria-describedby="pollHelp" required>
-  <p id="pollHelp">預設 5 秒。間隔越長，提醒越晚。在兩次檢查之間消失的通知可能會漏掉。</p>
+  <div class="settings-pair scan-timing">
+    <div><label for="pollSeconds">檢查間隔（秒）</label><input id="pollSeconds" type="number" min="1" max="3600" step="1" value="5" aria-describedby="pollHelp" required></div>
+    <div><label for="lookbackMinutes">訊息回溯時間（分鐘）</label><input id="lookbackMinutes" type="number" min="1" max="60" step="1" value="20" aria-describedby="lookbackHelp" required></div>
+  </div>
+  <p id="pollHelp">共用預設每 5 秒檢查一次，可設 1–3600 秒。間隔越長，提醒越晚。在兩次檢查之間消失的通知可能會漏掉。</p>
+  <p id="lookbackHelp">預設回溯 20 分鐘，可設 1–60 分鐘。每次檢查會補抓延遲出現的通知，已比對且內容相同的會略過。若某條規則的檢查間隔更長，該規則會回溯一個檢查間隔。重啟或變更設定前的通知不補撥。</p>
+  <p id="lookbackRestart" class="compat-notice" role="alert" hidden>請重新啟動程式並重新整理網頁，才能使用訊息回溯功能。</p>
   <label for="desktopSip">接收遙控的桌面 SIP 帳號（選填）</label>
   <input id="desktopSip" type="text" autocomplete="off" spellcheck="false" maxlength="240" placeholder="留空即接受設定手機傳給此電腦任一帳號的指令">
   <label for="phoneSip">手機 Linphone SIP 位址</label>
@@ -310,7 +315,7 @@
       </details>
     </article>
     <article>
-      <h2>line_unreadcall v2.4.0</h2>
+      <h2>line_unreadcall v2.5.0</h2>
       <p>收件匣每則通知會顯示命中原因和最後結果。AI 判讀以整批為單位，同一輪合併的通知會共用一通電話的結果。「已撥打」只統計已接通或響鈴未接的通話。舊通知若沒有紀錄，程式不會重新送審或補撥。</p>
       <p>Windows 和 Mac 的自動撥號與手機指令回覆使用本機 Linphone SDK。自動語音通話強制使用 SRTP，回覆限定一對一 LIME 加密私訊。</p>
       <p>Windows 11 26H2 可從通知中心讀取 LINE 預覽。請在 LINE「設定 → 提醒 → 提醒樣式」選擇「Windows」，並允許顯示內容。已清除或只在 LINE 視窗出現的訊息可能無法擷取。</p>

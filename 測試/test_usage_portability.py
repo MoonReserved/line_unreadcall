@@ -84,6 +84,12 @@ class TestLocalBudget(unittest.TestCase):
         example = Path(__file__).resolve().parents[1] / '設定/reminder_settings.example.json'
         self.assertEqual(json.loads(example.read_text(encoding='utf-8')), reminder_config.DEFAULTS)
         self.assertEqual(reminder_config.validate({})['poll_seconds'], 5)
+        self.assertEqual(reminder_config.validate({})['lookback_minutes'], 20)
+        for minutes in (1, 20, 60):
+            self.assertEqual(reminder_config.validate({'lookback_minutes': minutes})['lookback_minutes'], minutes)
+        for invalid in (0, 61, 0.5, True, None, '20'):
+            with self.assertRaises(ValueError):
+                reminder_config.validate({'lookback_minutes': invalid})
         for seconds in (1, 5, 6, 3600):
             self.assertEqual(reminder_config.validate({'poll_seconds': seconds})['poll_seconds'], seconds)
         for bad in ({'input_price': True}, {'output_price': -1}, {'input_price': float('nan')},

@@ -728,6 +728,11 @@ code {
   gap:10px;
 }
 
+.scan-timing {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));
+  align-items:end;
+}
+
 .settings-pair label,#aiFields label {
   display:block;
   margin:3px 0;

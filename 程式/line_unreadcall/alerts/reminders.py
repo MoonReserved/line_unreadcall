@@ -21,11 +21,17 @@ from .usage import BudgetExceeded, UsageLedger
 from ..notifications.notification_source import timestamp
 from ..reminder_history import ReminderHistory
 
-# Allow a short capture lag without dialing old notifications after a long interruption.
-IMMEDIATE_MAX_LAG_SECONDS = 30
 BATCH_SUBMIT_GRACE_SECONDS = 6
-MAX_EVENT_AGE = (reminder_config.TIMING_LIMITS['poll_seconds'][1]
-                 + max(IMMEDIATE_MAX_LAG_SECONDS, reminder_config.TIMING_LIMITS['delay_seconds'][1]))
+
+
+@dataclass
+class Candidate:
+    """A captured preview waiting for its own rule's next scan."""
+    event: dict
+    sent_at: float
+    route: tuple[str, str]
+    policy: dict
+    group_checked: bool = False
 
 
 @dataclass
@@ -33,8 +39,12 @@ class Batch:
     route: tuple[str, str]
     closes_at: float
     poll_seconds: int
-    messages: list = field(default_factory=list)
+    messages: dict = field(default_factory=dict)
     batch_id: str = field(default_factory=lambda: uuid4().hex)
+
+    def expired(self, wall):
+        # Allow one scan interval plus I/O grace before dropping a stale batch.
+        return wall > self.closes_at + self.poll_seconds + BATCH_SUBMIT_GRACE_SECONDS
 
 
 @dataclass
@@ -133,13 +143,14 @@ class Reminders:
         self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='AI 審核')
         self.secret = None
         self.pending, self.seen = {}, {}
+        self.previews, self.waiting = {}, {}
         self.history = ReminderHistory(archive)
         self.dial_id = None
         self.reviews = []
         self.review_generation = 0
         self.last_verdict = None
         self.last_ai_error = None
-        self.armed_at = self.wall()
+        self.arm()
         self.last_call = float('-inf')
         self.cooldowns = deque()
         self.last_dial = None
@@ -147,6 +158,15 @@ class Reminders:
             self.status = 'incompatible_settings'
         else:
             self.status = 'waiting' if self.settings['enabled'] else 'off'
+
+    def arm(self):
+        # A slow rule must cover the full interval between its scheduled scans.
+        self.armed_at = self.wall()
+        self.lookback = self.settings['lookback_minutes'] * 60
+        self.max_age = max(self.lookback, max(enabled_poll_intervals(self.settings)))
+        self.previews.clear()
+        self.waiting.clear()
+        self.seen.clear()
 
     def close(self):
         with self.lock:
@@ -158,7 +178,8 @@ class Reminders:
                 self.history.flush()
                 self.dial_id = None
             self.seen.clear()
-            self.history.skipped.clear()
+            self.previews.clear()
+            self.waiting.clear()
         self.executor.shutdown(wait=True, cancel_futures=True)
         with self.lock:
             self.phone.close()
@@ -214,8 +235,8 @@ class Reminders:
             self.cancel_reviews(clear_pending=True)
             self.last_verdict = None
             self.last_ai_error = None
-            self.armed_at = self.wall()
             self.settings = updated
+            self.arm()
             self.destination = reminder_config.destination_status(updated['phone_sip'])
             self.settings_needs_save = False
             self.incompatible_warning = None
@@ -229,8 +250,8 @@ class Reminders:
             self.cancel_reviews(clear_pending=True)
             self.last_verdict = None
             self.last_ai_error = None
-            self.armed_at = self.wall()
             self.settings = cleaned
+            self.arm()
             self.destination = 'missing'
             self.settings_needs_save = False
             self.incompatible_warning = None
@@ -313,23 +334,44 @@ class Reminders:
                 for message in controls:
                     if not local or message.local == local:
                         self.apply_control(message)
-            if events is not None:
-                self.history.retain_skips(events)
             if self.settings['enabled']:
                 self.process_events(events, due_intervals)
-            elif events:
+            elif events is not None:
                 for key, event, _ in self.new_events(events, self.wall()):
-                    self.history.skip(key, event, 'off')
+                    self.history.start(key, 'off')
             self.history.flush()
 
     def new_events(self, events, wall):
-        self.seen = {k: expiry for k, expiry in self.seen.items() if expiry >= wall}
-        earliest = max(self.armed_at, wall - MAX_EVENT_AGE)
+        earliest = wall - self.max_age
+        # Keep results across temporary source failures. A notification already
+        # sent for review or used for a call must not trigger again on an edit.
+        self.seen = {k: t for k, t in self.seen.items() if t >= earliest}
+        self.previews = {k: item for k, item in self.previews.items()
+                         if item[0] >= earliest or k in events}
         for key, event in events.items():
             if key in self.seen:
                 continue
+            # Ignore metadata such as read status. Remember misses too, but let
+            # a more complete preview replace an unfinished copy.
+            stamp = hash((event.get('time'), event.get('app'), event.get('app_name'),
+                          event.get('sender'), event.get('sender_source'), event.get('conversation'),
+                          event.get('title'), event.get('subtitle'), event.get('body')))
+            previous = self.previews.get(key)
+            if previous is not None:
+                if previous[1] == stamp:
+                    continue
+                del self.previews[key]
+                self.waiting.pop(key, None)
+                for batch in self.pending.values():
+                    if batch.messages.pop(key, None) is not None:
+                        break
             sent_at = timestamp(event.get('time'))
-            if sent_at is not None and earliest <= sent_at <= wall:
+            if sent_at is None or not self.armed_at <= sent_at <= wall:
+                continue
+            self.previews[key] = (sent_at, stamp)
+            if sent_at < earliest:
+                self.history.start(key, 'expired')
+            else:
                 yield key, event, sent_at
 
     def apply_control(self, message):
@@ -353,14 +395,28 @@ class Reminders:
         approved = self.finish_reviews(wall)
         batches, immediate = self.ready_batches(events, wall, due_intervals)
         for batch in batches:
-            # Allow one scan interval plus I/O grace before dropping a stale batch.
-            if wall > batch.closes_at + batch.poll_seconds + BATCH_SUBMIT_GRACE_SECONDS:
+            for key, event in batch.messages.items():
+                self.seen[key] = timestamp(event['time'])
+            if batch.expired(wall):
                 self.status = 'batch_expired'
                 self.history.advance(batch.batch_id, self.status)
             else:
                 self.submit_review(batch)
         if immediate or approved:
             self.call(now, immediate, approved)
+
+    def collect_candidates(self, events, wall):
+        settings = self.settings
+        for key, event, sent_at in self.new_events(events, wall):
+            route = match_route(event, settings)
+            policy = event_policy(route, event, settings, sent_at) if route else None
+            if policy is None:
+                self.history.start(key, 'no_match')
+                continue
+            if 'group_filter' not in policy and not may_notify(policy, settings):
+                self.history.start(key, 'ai_off' if policy['call_mode'] == 'ai' else 'rule_off')
+                continue
+            self.waiting[key] = Candidate(event.copy(), sent_at, route, policy)
 
     def ready_batches(self, events, wall, due_intervals):
         # A control-only tick has no snapshot. An empty snapshot can still close a batch.
@@ -370,68 +426,75 @@ class Reminders:
         immediate = {}
         settings = self.settings
         # A slow rule can first see an event after several other calls have ended.
-        while self.cooldowns and self.cooldowns[0][1] < wall - MAX_EVENT_AGE:
+        while self.cooldowns and self.cooldowns[0][1] < wall - self.max_age:
             self.cooldowns.popleft()
         arrivals = []
-        for key, event, sent_at in self.new_events(events, wall):
-            route = match_route(event, settings)
-            policy = event_policy(route, event, settings, sent_at) if route else None
-            if policy is None:
-                self.history.skip(key, event, 'no_match')
-                continue
+        self.collect_candidates(events, wall)
+        for key, candidate in list(self.waiting.items()):
+            event, sent_at = candidate.event, candidate.sent_at
+            route, policy = candidate.route, candidate.policy
             delay, interval = policy['delay_seconds'], policy['poll_seconds']
             bucket = (route, delay, interval)
             ai = policy['call_mode'] == 'ai' and settings['ai_enabled']
-            # Supplemental scans only extend collection for already open conversations.
-            due = due_intervals is None or interval in due_intervals or (ai and bucket in self.pending)
+            # Apply the window per rule. An hourly rule elsewhere must not
+            # extend a five-second rule's lookback to an hour.
+            age = wall - sent_at
             group_interval = policy.get('group_interval')
-            group_due = group_interval is not None and (due or group_interval in due_intervals)
-            enabled = may_notify(policy, settings)
-            if not group_due and not (due and enabled):
-                if group_interval is None and not enabled:
-                    self.history.skip(key, event, 'ai_off' if policy['call_mode'] == 'ai' else 'rule_off')
+            eligible = may_notify(policy, settings) and age <= max(self.lookback, interval)
+            group_eligible = (group_interval is not None and not candidate.group_checked
+                              and age <= max(self.lookback, group_interval))
+            if not eligible and not group_eligible:
+                self.history.start(key, 'expired')
+                del self.waiting[key]
+                continue
+            # Supplemental scans only extend collection for already open conversations.
+            scan_due = due_intervals is None or interval in due_intervals or (ai and bucket in self.pending)
+            due = eligible and scan_due
+            group_due = group_eligible and (scan_due or group_interval in due_intervals)
+            if not group_due and not due:
                 continue
             if any(start <= sent_at < end for start, end in self.cooldowns):
-                self.seen[key] = sent_at + MAX_EVENT_AGE
+                del self.waiting[key]
+                self.seen[key] = sent_at
                 self.status = 'cooldown'
                 self.history.start(key, 'cooldown')
                 continue
             body = (event.get('body') or '').casefold()
             group_hit = group_due and keyword_match(body, policy['group_filter'])
+            # A fast group miss leaves one outstanding check for the member.
+            if not group_hit and not due and eligible:
+                candidate.group_checked = True
+                continue
+            del self.waiting[key]
             keyword_hit = group_hit or (due and keyword_match(body, policy))
             call_now = keyword_hit or (due and policy['call_mode'] == 'immediate')
             if not call_now and not (due and ai):
-                if due or not enabled:
-                    self.history.skip(key, event, 'ai_off' if policy['call_mode'] == 'ai' else 'no_match')
+                self.history.start(key, 'ai_off' if policy['call_mode'] == 'ai' and not ai else 'no_match')
                 continue
-            scan_interval = max(interval if due else 0, group_interval if group_hit else 0)
-            max_age = (IMMEDIATE_MAX_LAG_SECONDS if call_now else delay) + max(3, scan_interval)
-            if wall - sent_at > max_age:
-                if due:
-                    self.history.skip(key, event, 'expired')
-                continue
-            # A keyword hit can reappear on the other (slower) scan schedule.
-            keyword_age = max(interval, group_interval or 0) + IMMEDIATE_MAX_LAG_SECONDS
-            self.seen[key] = sent_at + max(360, max_age, keyword_age)
             if call_now:
+                self.seen[key] = sent_at
                 scope = 'member' if policy.get('is_member') else route[0]
                 immediate[key] = 'keyword' if keyword_hit else scope
             else:
-                arrivals.append((sent_at, key, bucket, policy.get('prompt', '')))
+                arrivals.append((sent_at, key, bucket, policy.get('prompt', ''), event))
 
-        for sent_at, key, bucket, prompt in sorted(arrivals):
+        for sent_at, key, bucket, prompt, event in sorted(arrivals):
             route, delay, interval = bucket
             batch = self.pending.get(bucket)
-            if batch is None or sent_at >= batch.closes_at:
-                if batch is not None:
+            # Never attach a newly recovered notification to a batch that
+            # timed out during sleep, even if its timestamp fits that batch.
+            if batch is None or sent_at >= batch.closes_at or batch.expired(wall):
+                if batch is not None and batch.messages:
                     ready.append(batch)
                 # Start once, when first observed, regardless of how old this snapshot is.
                 batch = self.pending[bucket] = Batch(route, wall + delay, interval)
-            batch.messages.append(events[key] | {'criteria_override': prompt, 'pending': True})
+            batch.messages[key] = event | {'criteria_override': prompt, 'pending': True}
             self.history.start(key, 'ai_collecting', work_id=batch.batch_id)
             self.status = 'countdown'
         for bucket, batch in list(self.pending.items()):
-            if wall >= batch.closes_at:
+            if not batch.messages:
+                del self.pending[bucket]
+            elif wall >= batch.closes_at:
                 ready.append(self.pending.pop(bucket))
         return sorted(ready, key=lambda batch: batch.closes_at), immediate
 
@@ -443,7 +506,7 @@ class Reminders:
         kind, name = batch.route
         settings = self.settings
         prompt = settings[f'{kind}_prompts'].get(name) or settings['ai_rule'] or self.default_rule
-        messages = sorted(batch.messages, key=lambda event: timestamp(event['time']))
+        messages = sorted(batch.messages.values(), key=lambda event: timestamp(event['time']))
         if not self.review_slots.acquire(blocking=False):
             self.status = 'ai_busy'
             self.history.advance(batch.batch_id, self.status)

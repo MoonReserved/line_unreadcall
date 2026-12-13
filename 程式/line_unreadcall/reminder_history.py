@@ -29,20 +29,6 @@ class ReminderHistory:
         self.changes = []
         self.new_starts = []
         self.failed = False
-        self.skipped = {}
-
-    def retain_skips(self, events):
-        self.skipped = {key: stamp for key, stamp in self.skipped.items() if key in events}
-
-    def skip(self, key, event, state):
-        # Do not write the same miss every second. Never suppress rule evaluation:
-        # a richer preview or a different scan interval may still produce a hit.
-        if self.path is not None:
-            stamp = hash((state, event.get('time'), event.get('sender'), event.get('sender_source'),
-                          event.get('conversation'), event.get('title'), event.get('subtitle'), event.get('body')))
-            if self.skipped.get(key) != stamp:
-                self.start(key, state)
-                self.skipped[key] = stamp
 
     def start(self, key, state, trigger=None, work_id=None):
         if self.path is not None:

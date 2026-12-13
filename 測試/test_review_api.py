@@ -226,7 +226,7 @@ class TestReview(unittest.TestCase):
         self.addCleanup(reminders.close)
         route = '/api/v1/reminders/settings'
         data = {'format_version': 2, 'ai_enabled': False, 'delay_seconds': 45, 'cooldown_seconds': 90, 'poll_seconds': 3600,
-                'senders': ['假設個人'], 'groups': ['假設群組'],
+                'lookback_minutes': 15, 'senders': ['假設個人'], 'groups': ['假設群組'],
                 'sender_prompts': {'假設個人': '個' * 3000}, 'group_prompts': {'假設群組': '群' * 3000},
                 'sender_policies': {'假設個人': {'call_mode': 'immediate',
                                            'keywords_enabled': False, 'keywords': ['保留關鍵字'],
@@ -251,6 +251,10 @@ class TestReview(unittest.TestCase):
                                                reminders=reminders)
         self.assertEqual(bad_status, 400)
         self.assertIn('舊版設定檔', json.loads(bad_preview)['error'])
+        older = {k: v for k, v in data.items() if k != 'lookback_minutes'}
+        status, older_preview = self.request(route + '/preview', 'POST', token='gui-test', data=older, reminders=reminders)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(older_preview)['lookback_minutes'], 20)
         status, preview = self.request(route + '/preview', 'POST', token='gui-test', data=data, reminders=reminders)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(preview)['groups'], data['groups'])
@@ -505,6 +509,34 @@ class TestReminderHistory(unittest.TestCase):
         self.worker.tick(event, {60})
         self.assertEqual(self.results()['slow'], ('member','dialing'))
         self.phone.call.assert_called_once()
+
+    def test_backfill_inbox_records_expiry_keyword_revision_and_original_cooldown(self):
+        self.worker.change(self.worker.settings | {'sender_policies': {
+            '甲': {'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['回電']},
+            '乙': {'call_mode': 'immediate'}}})
+        expired = self.capture('old', '甲', '回電')
+        self.now += 5
+        partial = self.capture('updated', '甲', '')
+        self.worker.tick(partial)
+        self.assertEqual(self.results()['updated'], (None, 'no_match'))
+        self.now += 100
+        self.worker.tick(self.capture('call', '乙'))
+        self.now += 1
+        cooldown = self.capture('during', '甲', '回電')
+        self.phone.call_result.return_value = 'answered'
+        self.worker.tick(None)
+        self.phone.call_result.return_value = None
+        event = partial['updated'] | {'body': '請回電'}
+        with review.connect(self.db) as db:
+            store_event(db, 'updated', event)
+        self.now += 1095
+        restored = expired | cooldown | {'updated': event}
+        self.worker.tick(restored, {5})
+        self.worker.tick(restored, {5})
+        self.assertEqual(self.results(), {'old': (None, 'expired'), 'updated': ('keyword', 'dialing'),
+                                         'during': (None, 'cooldown'), 'call': ('sender', 'answered')})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.judge.assert_not_called()
 
     def test_temporary_database_lock_retries_status_only(self):
         event = self.capture('one','甲')

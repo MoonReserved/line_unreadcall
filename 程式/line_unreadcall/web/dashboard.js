@@ -657,6 +657,9 @@ function fillPreferences(s) {
   setSystemEditing(false);
   showPromptSources();
   $('pollSeconds').value=s.poll_seconds;
+  $('lookbackMinutes').value=s.lookback_minutes ?? '';
+  $('lookbackMinutes').disabled=s.lookback_minutes == null;
+  $('lookbackRestart').hidden=s.lookback_minutes != null;
   $('monthlyBudget').value=s.monthly_budget;
   $('inputPrice').value=s.input_price;
   $('outputPrice').value=s.output_price;
@@ -680,6 +683,7 @@ function collectFormSettings() {
     ai_model:$('aiModel').value, ai_rule:customPrompt('aiRule', defaultRule),
     ai_system_prompt:defaultSystemPrompt ? customPrompt('aiSystemPrompt', defaultSystemPrompt) : undefined,
     poll_seconds:Number($('pollSeconds').value),
+    lookback_minutes:$('lookbackMinutes').disabled ? undefined : Number($('lookbackMinutes').value),
     monthly_budget:Number($('monthlyBudget').value), input_price:Number($('inputPrice').value),
     output_price:Number($('outputPrice').value),
   };

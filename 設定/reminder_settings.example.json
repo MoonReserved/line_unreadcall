@@ -13,6 +13,7 @@
   "delay_seconds": 30,
   "cooldown_seconds": 120,
   "poll_seconds": 5,
+  "lookback_minutes": 20,
   "input_price": 0.10,
   "output_price": 0.50,
   "monthly_budget": 0,

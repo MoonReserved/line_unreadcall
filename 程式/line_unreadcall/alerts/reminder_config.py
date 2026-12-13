@@ -44,6 +44,7 @@ DEFAULTS = {
     'delay_seconds': 30,
     'cooldown_seconds': 120,
     'poll_seconds': 5,
+    'lookback_minutes': 20,
     **DEFAULT_AI_PRICES,
     'monthly_budget': 0,
     'ai_enabled': False,
@@ -207,6 +208,9 @@ def validate(data):
     cooldown = result['cooldown_seconds']
     if type(cooldown) is not int or not 5 <= cooldown <= 3600:
         raise ValueError('撥號冷靜期須為 5 至 3600 秒')
+    lookback = result['lookback_minutes']
+    if type(lookback) is not int or not 1 <= lookback <= 60:
+        raise ValueError('訊息回溯時間須為 1 至 60 分鐘的整數')
     if result['enabled'] and not ((result['senders'] or result['groups']) and result['phone_sip']):
         raise ValueError('開啟前請至少指定一位 LINE 人員或一個群組，並填寫手機 SIP 位址')
     if result['ai_enabled'] and not result['ai_model']:

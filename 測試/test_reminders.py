@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from line_unreadcall.alerts import ai_review, keyword_logic, reminder_config
+from line_unreadcall.alerts import ai_review, keyword_logic, reminder_config, reminders
 from line_unreadcall.notifications.capture_notifications import prepare_archive, protect_inputs
 from line_unreadcall.alerts.linphone_adapter import ControlMessage, Linphone
 from line_unreadcall.notifications import notification_source
@@ -233,6 +233,133 @@ class TestReminders(unittest.TestCase):
         self.reminders.tick(event)
         self.reminders.tick(self.event(999, key='mac/old'))
         self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_rolling_window_accepts_the_boundary_and_never_redials_after_a_gap(self):
+        self.now = 2205
+        self.reminders.tick(self.event(1004.99, 'expired') | self.event(2206, 'future'), {5})
+        self.phone.call.assert_not_called()
+        self.reminders.tick(self.event(1005, 'boundary'), {5})
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.now = 2330
+        recent = self.event(2329, 'recent')
+        self.reminders.tick(recent, {5})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.reminders.tick({}, {5})
+        self.now = 3529
+        self.reminders.tick(recent, {5})
+        self.assertEqual(self.phone.call.call_count, 2)
+        self.now += 1
+        self.reminders.tick({}, {5})
+        self.assertFalse(self.reminders.seen or self.reminders.previews)
+
+    def test_custom_lookback_does_not_inherit_another_rules_hourly_interval(self):
+        self.reminders.change(self.settings | {'lookback_minutes': 2, 'senders': ['指定人員', '每小時'],
+            'sender_policies': {'每小時': {'call_mode': 'immediate', 'poll_seconds': 3600}}})
+        self.now = 4600
+        self.reminders.tick(self.event(4479, 'late'), {5, 3600})
+        self.phone.call.assert_not_called()
+        self.reminders.tick(self.event(1001, 'hour', sender='每小時') | self.event(4480, 'within'), {5, 3600})
+        self.assertEqual(set(self.reminders.seen), {'hour', 'within'})
+        self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_missed_preview_only_runs_again_when_content_changes(self):
+        self.reminders.change(self.settings | {'sender_policies': {'指定人員': {
+            'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['急件']}}})
+        event = self.event(1001, body=None)
+        self.now = 1005
+        with patch.object(reminders, 'match_route', wraps=reminders.match_route) as routes, \
+                patch.object(reminders, 'keyword_match', wraps=reminders.keyword_match) as keywords:
+            self.reminders.tick(event | self.event(1002, 'other', sender='其他人'), {5})
+            self.reminders.tick({}, {5})
+            self.now += 600
+            event['mac/one']['unread'] = False
+            self.reminders.tick(event | self.event(1002, 'other', sender='其他人'), {5})
+            self.assertEqual((routes.call_count, keywords.call_count), (2, 1))
+            self.phone.call.assert_not_called()
+            event['mac/one']['body'] = '急件請回電'
+            self.reminders.tick(event, {5})
+            self.now += 130
+            self.reminders.tick(event, {5})
+            self.assertEqual((routes.call_count, keywords.call_count), (3, 2))
+        self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_group_miss_does_not_repeat_or_lose_captured_slow_member(self):
+        self.reminders.change(self.settings | {'senders': [], 'groups': ['群組'], 'group_policies': {
+            '群組': {'call_mode': 'off', 'keywords_enabled': True, 'keywords': ['全體'], 'poll_seconds': 5,
+                   'members': {'指定人員': {'call_mode': 'off', 'keywords_enabled': True,
+                                       'keywords': ['專屬'], 'poll_seconds': 60}}}}})
+        event = self.event(1001, conversation='群組', body='專屬通知')
+        with patch.object(reminders, 'keyword_match', wraps=reminders.keyword_match) as keywords:
+            for self.now in (1005, 1010, 1015):
+                self.reminders.tick(event, {5})
+            self.assertEqual(keywords.call_count, 1)
+            self.phone.call.assert_not_called()
+            self.now = 1060
+            self.reminders.tick({}, {5, 60})
+            self.now = 1120
+            self.reminders.tick(event, {5, 60})
+            self.assertEqual(keywords.call_count, 2)
+        self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_changing_settings_clears_waiting_rules_and_excludes_older_notifications(self):
+        self.now = 1010
+        self.reminders.tick(self.event(1009), set())
+        self.now += 1
+        self.reminders.change(self.settings | {'lookback_minutes': 30})
+        self.now += 5
+        self.reminders.tick(self.event(1009) | self.event(1010, 'late'), {5})
+        self.phone.call.assert_not_called()
+        self.reminders.tick(self.event(1015, 'new'), {5})
+        self.phone.call.assert_called_once_with(DESTINATION)
+
+    def test_late_ai_preview_is_replaced_in_one_batch_without_extending_collection(self):
+        self.enable_ai(delay_seconds=10)
+        self.judge.return_value = False
+        self.now = 1900
+        event = self.event(1001, body=None)
+        self.reminders.tick(event, {5})
+        self.assertEqual(self.reminders.collection_wait(), 10)
+        self.now += 5
+        event['mac/one']['body'] = '補齊的內容'
+        self.reminders.tick(event, {5})
+        self.assertEqual(self.reminders.collection_wait(), 5)
+        self.now += 5
+        self.reminders.tick(event | self.event(1002, 'other', body='另一則補抓通知'), set())
+        self.reminders.reviews[0].future.result(timeout=2)
+        self.assertEqual([e['body'] for e in self.judge.call_args.args[0]], ['補齊的內容', '另一則補抓通知'])
+        self.reminders.tick({}, set())
+        self.now += 120
+        self.reminders.tick(event, {5})
+        self.assertFalse(self.reminders.pending)
+        self.judge.assert_called_once()
+        self.phone.call.assert_not_called()
+
+    def test_recovered_message_does_not_expire_with_a_pre_sleep_batch(self):
+        self.enable_ai(delay_seconds=10)
+        self.now = 1005
+        previous = self.event(1001, body='休眠前已經收集')
+        self.reminders.tick(previous, {5})
+        self.now += 600
+        restored = previous | self.event(1002, 'restored', body='休眠後才出現')
+        self.reminders.tick(restored, {5})
+        self.assertEqual(self.reminders.collection_wait(), 10)
+        self.now += 10
+        self.reminders.tick(restored, set())
+        self.reminders.reviews[0].future.result(timeout=2)
+        self.assertEqual([e['body'] for e in self.judge.call_args.args[0]], ['休眠後才出現'])
+        self.judge.assert_called_once()
+
+    def test_keyword_in_updated_ai_preview_removes_the_unfinished_copy(self):
+        self.enable_ai(delay_seconds=10, sender_policies={'指定人員': {
+            'call_mode': 'ai', 'keywords_enabled': True, 'keywords': ['緊急']}})
+        self.now = 1481
+        self.reminders.tick(self.event(1001, body=None), {5})
+        self.assertTrue(self.reminders.pending)
+        self.now += 10
+        self.reminders.tick(self.event(1001, body='緊急通知'), set())
+        self.assertFalse(self.reminders.pending or self.reminders.reviews)
+        self.phone.call.assert_called_once_with(DESTINATION)
+        self.judge.assert_not_called()
 
     def test_disabling_both_modes_leaves_rule_silent(self):
         self.reminders.change(self.settings | {'sender_policies': {
@@ -869,9 +996,10 @@ class TestReminders(unittest.TestCase):
                 self.assertEqual(after['result'], 'off')
                 self.assertEqual(reminder_config.load(test_path), reminder_config.DEFAULTS)
 
-    def test_existing_v2_settings_and_profiles_need_no_rewrite_for_system_prompt(self):
+    def test_existing_v2_settings_and_profiles_need_no_rewrite_for_new_defaults(self):
         original = self.reminders.settings.copy()
         del original['ai_system_prompt']
+        del original['lookback_minutes']
         original['ai_rule'] = '原有共用規則'
         raw = json.dumps(original)
         self.path.write_text(raw, encoding='utf-8')
@@ -883,7 +1011,7 @@ class TestReminders(unittest.TestCase):
         self.assertIsNone(warning)
         self.assertFalse(needs_save)
         self.assertEqual(destination, 'configured')
-        self.assertEqual(settings, original | {'ai_system_prompt': ''})
+        self.assertEqual(settings, original | {'ai_system_prompt': '', 'lookback_minutes': 20})
         self.assertEqual(reminder_config.load_profile(self.path, '保留方案'), settings)
         self.assertEqual(self.path.read_text(encoding='utf-8'), raw)
         self.assertEqual(profile.read_text(encoding='utf-8'), raw)

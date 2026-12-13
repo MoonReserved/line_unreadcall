@@ -258,6 +258,25 @@ class WindowsTests(unittest.TestCase):
             reminders.tick(self.reader.poll(self.archive)[0])
         phone.call.assert_called_once_with('sip:test@example.org')
 
+    def test_late_toast_behind_newer_arrival_is_compared_once(self):
+        phone = Mock()
+        phone.controls.return_value = []
+        now = 1000
+        worker = Reminders(self.root / 'late.json', phone, Mock(), wall=lambda: now, clock=lambda: now)
+        self.addCleanup(worker.close)
+        worker.change({'enabled': True, 'phone_sip': 'sip:test@example.org', 'groups': ['甲組'],
+                       'group_policies': {'甲組': {'call_mode': 'off', 'keywords_enabled': True,
+                                                 'keywords': ['回電']}}})
+        now = 1600
+        self.insert(arrival=ARRIVAL + 598 * win.TICKS)
+        worker.tick(self.reader.poll(self.archive)[0], {5})
+        phone.call.assert_not_called()
+        self.insert(TOAST.replace('第一行', '請回電'), arrival=ARRIVAL)
+        for now in (1605, 1610, 1900):
+            worker.tick(self.reader.poll(self.archive)[0], {5})
+        phone.call.assert_called_once_with('sip:test@example.org')
+        self.assertEqual(self.archive.execute('SELECT count(*) FROM notifications').fetchone()[0], 2)
+
     def test_check_autoselects_windows_and_respects_configured_feed(self):
         self.insert()
         profile = self.root / 'machine.json'
